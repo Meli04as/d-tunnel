@@ -244,17 +244,17 @@ class UnattendedAndBackupTests(unittest.TestCase):
             root = Path(temp)
             def bundle(path, value):
                 (path / 'Contents/MacOS').mkdir(parents=True)
-                (path / 'Contents/MacOS/DiscordTunnelPilot').write_text(value)
+                (path / 'Contents/MacOS/DTunnel').write_text(value)
                 return path
             source = bundle(root / 'src/Source.app', 'new')
             apps = root / 'Applications'; target = bundle(apps / 'Discord Tünel.app', 'old')
             backup = root / 'state/onceki-surumler.noindex'
             app.copy_mac_bundle(source, target, True, backup)
-            self.assertEqual((target / 'Contents/MacOS/DiscordTunnelPilot').read_text(), 'new')
+            self.assertEqual((target / 'Contents/MacOS/DTunnel').read_text(), 'new')
             self.assertEqual([p.name for p in apps.iterdir()], ['Discord Tünel.app'])
             kept = list(backup.glob('Discord Tünel.app.previous-*'))
             self.assertEqual(len(kept), 1)
-            self.assertEqual((kept[0] / 'Contents/MacOS/DiscordTunnelPilot').read_text(), 'old')
+            self.assertEqual((kept[0] / 'Contents/MacOS/DTunnel').read_text(), 'old')
 
 
 class WindowedNoConsoleTests(unittest.TestCase):
@@ -280,7 +280,7 @@ class DragInstallTests(unittest.TestCase):
             system, user, state = root / 'Applications', root / 'home/Applications', root / 'state'
             def bundle(path):
                 (path / 'Contents/MacOS').mkdir(parents=True)
-                (path / 'Contents/MacOS/DiscordTunnelPilot').write_text('x')
+                (path / 'Contents/MacOS/DTunnel').write_text('x')
                 return path
             dragged = bundle(system / app.APP_NAME); old = bundle(user / app.APP_NAME)
             foreign = user / 'Other.app'; foreign.mkdir(parents=True)
@@ -308,7 +308,7 @@ class UnicodeNormalizationTests(unittest.TestCase):
             root = Path(temp).resolve(); system = root / 'Applications'
             nfc = system / app.APP_NAME
             (nfc / 'Contents/MacOS').mkdir(parents=True)
-            (nfc / 'Contents/MacOS/DiscordTunnelPilot').write_text('x')
+            (nfc / 'Contents/MacOS/DTunnel').write_text('x')
             nfd = Path(unicodedata.normalize('NFD', str(nfc)))
             self.assertTrue(app.same_path(nfd, nfc))
             with patch('portable_app.mac_app_dirs', return_value=[system, root / 'home/Applications']):
@@ -324,7 +324,7 @@ class RenameMigrationTests(unittest.TestCase):
             root = Path(temp).resolve(); system, user = root / 'Applications', root / 'home/Applications'
             def bundle(path):
                 (path / 'Contents/MacOS').mkdir(parents=True)
-                (path / 'Contents/MacOS/DiscordTunnelPilot').write_text('x'); return path
+                (path / 'Contents/MacOS/DTunnel').write_text('x'); return path
             new = bundle(system / 'D-Tunnel.app'); old = bundle(user / 'Discord Tünel.app')
             older = bundle(system / 'Discord Tunnel.app')  # 0.4.x name
             with patch('portable_app.mac_app_dirs', return_value=[system, user]):
@@ -495,8 +495,8 @@ class AutostartTests(unittest.TestCase):
         p = patch('integration.state_root', return_value=Path(self.temp.name)); p.start(); self.addCleanup(p.stop)
 
     def test_enable_takes_over_and_disable_restores(self):
-        integration.enable_autostart(Path('C:/synthetic/DiscordTunnel.exe'))
-        self.assertIn('--autostart', self.reg.get(integration.RUN_KEY, 'DiscordTunnel'))
+        integration.enable_autostart(Path('C:/synthetic/DTunnel.exe'))
+        self.assertIn('--autostart', self.reg.get(integration.RUN_KEY, 'DTunnel'))
         self.assertIsNone(self.reg.get(integration.RUN_KEY, 'Discord'))
         self.assertEqual(self.reg.get(integration.RUN_KEY, 'Steam'), 'steam.exe -silent')
         # Discord re-adds itself on start; we remove it again while ours is on.
@@ -504,15 +504,15 @@ class AutostartTests(unittest.TestCase):
         self.assertTrue(integration.suppress_discord_autostart())
         integration.disable_autostart()
         self.assertEqual(self.reg.get(integration.RUN_KEY, 'Discord'), self.DISCORD)
-        self.assertIsNone(self.reg.get(integration.RUN_KEY, 'DiscordTunnel'))
+        self.assertIsNone(self.reg.get(integration.RUN_KEY, 'DTunnel'))
 
     def test_foreign_discord_named_value_is_not_removed(self):
         self.reg.set(integration.RUN_KEY, 'Discord', 'C:/other/tool.exe')
-        integration.enable_autostart(Path('C:/synthetic/DiscordTunnel.exe'))
+        integration.enable_autostart(Path('C:/synthetic/DTunnel.exe'))
         self.assertEqual(self.reg.get(integration.RUN_KEY, 'Discord'), 'C:/other/tool.exe')
 
     def test_failed_restore_keeps_backup(self):
-        integration.enable_autostart(Path('C:/synthetic/DiscordTunnel.exe'))
+        integration.enable_autostart(Path('C:/synthetic/DTunnel.exe'))
         with patch('integration._reg_set', side_effect=OSError('synthetic')):
             with self.assertRaises(OSError):
                 integration.restore_discord_autostart()
@@ -543,8 +543,8 @@ class ReportTests(unittest.TestCase):
 class UninstallTests(unittest.TestCase):
     def test_uninstall_removes_only_own_names(self):
         with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp) / 'DiscordTunnelPilot'; folder.mkdir()
-            (folder / 'installation.json').write_text(json.dumps({'product': 'DiscordTunnelPilot'}), encoding='utf-8')
+            folder = Path(temp) / 'DTunnel'; folder.mkdir()
+            (folder / 'installation.json').write_text(json.dumps({'product': 'DTunnel'}), encoding='utf-8')
             with patch('portable_app.state_root', return_value=folder), \
                     patch('portable_app.ask', return_value=True), \
                     patch('portable_app.disable_autostart') as disable, \
@@ -556,7 +556,7 @@ class UninstallTests(unittest.TestCase):
             script = popen.call_args[0][0][-1]
             self.assertTrue(popen.call_args.kwargs['creationflags'] & 0x01000000)  # breakaway from job
             self.assertNotIn('recurse', script.lower())  # never a recursive delete
-            self.assertIn("'DiscordTunnel.exe'", script)
+            self.assertIn("'DTunnel.exe'", script)
             self.assertIn('Wait-Process -Id', script)  # waits until our exe is unlocked
             self.assertNotIn('discord-autostart-backup', script)
 

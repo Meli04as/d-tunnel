@@ -35,10 +35,15 @@ def discord_root():
     return Path('/Applications/Discord.app')
 
 
+STATE_NAME = 'DTunnel'
+# Folder name used before 0.5.0. Still recognised (and migrated) for several versions.
+OLD_STATE_NAME = 'DiscordTunnelPilot'
+
+
 def state_root():
     if WINDOWS:
-        return Path(os.environ['LOCALAPPDATA']) / 'DiscordTunnelPilot'
-    return Path.home() / 'Library/Application Support/DiscordTunnelPilot'
+        return Path(os.environ['LOCALAPPDATA']) / STATE_NAME
+    return Path.home() / 'Library/Application Support' / STATE_NAME
 
 
 def bundled_byedpi():

@@ -15,7 +15,7 @@ import platform_support as ps
 import portable_app as app
 import report
 
-LABEL = 'local.discordtunnel.pilot'
+LABEL = 'app.dtunnel'
 
 
 @unittest.skipIf(sys.platform != 'darwin', 'macOS only')
@@ -48,9 +48,9 @@ class MacV020Tests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def bundle(self):
-        bundle = Path(self.temp.name) / 'src' / 'DiscordTunnelPilot.app'
+        bundle = Path(self.temp.name) / 'src' / 'DTunnel.app'
         (bundle / 'Contents/MacOS').mkdir(parents=True)
-        exe = bundle / 'Contents/MacOS/DiscordTunnelPilot'
+        exe = bundle / 'Contents/MacOS/DTunnel'
         exe.write_text('bin')
         return bundle, exe
 
@@ -67,7 +67,7 @@ class MacV020Tests(unittest.TestCase):
         return ask, popen
 
     def test_launch_agent_enable_disable_roundtrip(self):
-        exe = self.home / 'Applications/D-Tunnel.app/Contents/MacOS/DiscordTunnelPilot'
+        exe = self.home / 'Applications/D-Tunnel.app/Contents/MacOS/DTunnel'
         self.assertFalse(integration.autostart_enabled())
         integration.enable_autostart(exe)
         data = plistlib.loads(self.agent().read_bytes())
@@ -90,7 +90,7 @@ class MacV020Tests(unittest.TestCase):
         ask, popen = self.install([True, False])
         self.assertEqual(ask.call_count, 2)
         data = plistlib.loads(self.agent().read_bytes())
-        target = self.home / 'Applications/D-Tunnel.app/Contents/MacOS/DiscordTunnelPilot'
+        target = self.home / 'Applications/D-Tunnel.app/Contents/MacOS/DTunnel'
         self.assertEqual(data['ProgramArguments'][0], str(target))
         self.assertTrue(target.is_file())
         popen.assert_not_called()  # nothing launched (no Discord quit/open)
@@ -118,7 +118,7 @@ class MacV020Tests(unittest.TestCase):
     def seed_installed(self):
         self.install([True, False])
         self.assertTrue(self.agent().exists())
-        (self.home / 'Library/Application Support/DiscordTunnelPilot/tunnel.log').write_text('x')
+        (self.home / 'Library/Application Support/DTunnel/tunnel.log').write_text('x')
 
     def test_uninstall_trashes_app_removes_agent_and_state_only(self):
         self.seed_installed()

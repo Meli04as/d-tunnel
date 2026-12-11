@@ -21,12 +21,12 @@ a = Analysis(
     hiddenimports=['pystray._darwin'],
 )
 pyz = PYZ(a.pure)
-# The executable keeps its 0.4.x name so an update recognises the installed app as ours.
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='DiscordTunnelPilot', upx=True, console=False,
+# 0.5.0 renamed the executable (was DiscordTunnelPilot); is_our_bundle() still accepts the old names.
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='DTunnel', upx=True, console=False,
           target_arch='universal2')
-coll = COLLECT(exe, a.binaries, a.datas, upx=True, name='DiscordTunnelPilot')
+coll = COLLECT(exe, a.binaries, a.datas, upx=True, name='DTunnel')
 app = BUNDLE(coll, name='D-Tunnel.app', icon=icon if os.path.exists(icon) else None,
-             bundle_identifier='local.discordtunnel.pilot', version=VERSION,
+             bundle_identifier='app.dtunnel', version=VERSION,
              info_plist={'CFBundleDisplayName': 'D-Tunnel', 'CFBundleName': 'D-Tunnel',
                          'CFBundleShortVersionString': VERSION, 'CFBundleVersion': VERSION,
                          'LSUIElement': True})

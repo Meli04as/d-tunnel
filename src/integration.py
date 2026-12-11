@@ -11,18 +11,24 @@ from pathlib import Path
 from platform_support import WINDOWS, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
-UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscordTunnelPilot'
-OUR_RUN = 'DiscordTunnel'
+UNINSTALL_BASE = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+UNINSTALL_KEY = UNINSTALL_BASE + '\\DTunnel'
+OUR_RUN = 'DTunnel'
 DISCORD_RUN = 'Discord'
-AGENT_LABEL = 'local.discordtunnel.pilot'
+AGENT_LABEL = 'app.dtunnel'
+# Names used before 0.5.0. Still recognised (and cleaned up / migrated) for several versions:
+# an install from 0.4.x, or from an earlier 0.5.0 build, may still carry them.
+OLD_UNINSTALL_KEY = UNINSTALL_BASE + '\\DiscordTunnelPilot'
+OLD_RUN = 'DiscordTunnel'
+OLD_AGENT_LABEL = 'local.discordtunnel.pilot'
 
 
 def _backup_file():
     return state_root() / 'discord-autostart-backup.json'
 
 
-def agent_path():
-    return Path.home() / 'Library/LaunchAgents' / (AGENT_LABEL + '.plist')
+def agent_path(label=AGENT_LABEL):
+    return Path.home() / 'Library/LaunchAgents' / (label + '.plist')
 
 
 # ---------- Windows registry helpers ----------
@@ -52,6 +58,21 @@ def _reg_delete(key, name):
         return False
 
 
+def _reg_delete_key(key):
+    import winreg
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _is_our_run(value):
+    """A Run value under our old or new name counts (and may be removed) only if it starts our exe."""
+    text = (value or '').lower()
+    return 'discordtunnel.exe' in text or 'dtunnel.exe' in text
+
+
 def _is_discord_autostart(value):
     text = (value or '').lower()
     return 'update.exe' in text and 'discord' in text
@@ -61,14 +82,23 @@ def _is_discord_autostart(value):
 
 def autostart_enabled():
     if WINDOWS:
-        return _reg_get(RUN_KEY, OUR_RUN) is not None
-    return agent_path().is_file()
+        return _reg_get(RUN_KEY, OUR_RUN) is not None or _is_our_run(_reg_get(RUN_KEY, OLD_RUN))
+    return agent_path().is_file() or agent_path(OLD_AGENT_LABEL).is_file()
+
+
+def _remove_old_agent():
+    """Mac: drop the pre-0.5.0 LaunchAgent, but only if the file really is ours."""
+    path = agent_path(OLD_AGENT_LABEL)
+    if path.is_file() and plistlib.loads(path.read_bytes()).get('Label') == OLD_AGENT_LABEL:
+        path.unlink()
 
 
 def enable_autostart(executable):
     """Start our app at login and take over Discord's own autostart (backed up)."""
     if WINDOWS:
         _reg_set(RUN_KEY, OUR_RUN, '"%s" --launch --autostart' % executable)
+        if OLD_RUN != OUR_RUN and _is_our_run(_reg_get(RUN_KEY, OLD_RUN)):
+            _reg_delete(RUN_KEY, OLD_RUN)  # re-pointed under the new name; a foreign value of that name stays
         suppress_discord_autostart()
         return
     path = agent_path()
@@ -76,19 +106,23 @@ def enable_autostart(executable):
     path.write_bytes(plistlib.dumps({
         'Label': AGENT_LABEL, 'ProgramArguments': [str(executable), '--launch', '--autostart'],
         'RunAtLoad': True, 'ProcessType': 'Interactive'}))
+    _remove_old_agent()
 
 
 def disable_autostart():
     if WINDOWS:
         _reg_delete(RUN_KEY, OUR_RUN)
+        if OLD_RUN != OUR_RUN and _is_our_run(_reg_get(RUN_KEY, OLD_RUN)):
+            _reg_delete(RUN_KEY, OLD_RUN)
         restore_discord_autostart()
         return
-    path = agent_path()
-    if path.is_file():
-        data = plistlib.loads(path.read_bytes())
-        if data.get('Label') != AGENT_LABEL:
-            raise RuntimeError('Başlangıç kaydı bu ürüne ait değil; korunuyor.')
-        path.unlink()
+    for label in (AGENT_LABEL, OLD_AGENT_LABEL):
+        path = agent_path(label)
+        if path.is_file():
+            data = plistlib.loads(path.read_bytes())
+            if data.get('Label') != label:
+                raise RuntimeError('Başlangıç kaydı bu ürüne ait değil; korunuyor.')
+            path.unlink()
 
 
 def suppress_discord_autostart():
@@ -140,16 +174,14 @@ def register_uninstall(executable, version, size_kb=0):
         _reg_set(UNINSTALL_KEY, name, 1, winreg.REG_DWORD)
     if size_kb:
         _reg_set(UNINSTALL_KEY, 'EstimatedSize', int(size_kb), winreg.REG_DWORD)
+    _reg_delete_key(OLD_UNINSTALL_KEY)  # moved to the new key; the old entry would show twice
 
 
 def unregister_uninstall():
     if not WINDOWS:
         return
-    import winreg
-    try:
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
-    except FileNotFoundError:
-        pass
+    for key in (UNINSTALL_KEY, OLD_UNINSTALL_KEY):
+        _reg_delete_key(key)
 
 
 def current_executable():

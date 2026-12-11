@@ -61,7 +61,7 @@ class ShortcutTests(unittest.TestCase):
  def test_foreign_shortcut_not_overwritten(self):
   from platform_support import ensure_shortcut_available
   with patch('platform_support.powershell',return_value={'exists':True,'target':'C:/other/app.exe','arguments':'--other'}):
-   with self.assertRaises(RuntimeError):ensure_shortcut_available(Path('C:/synthetic/DiscordTunnel.exe'))
+   with self.assertRaises(RuntimeError):ensure_shortcut_available(Path('C:/synthetic/DTunnel.exe'))
 
 class CensusTests(unittest.TestCase):
  def test_exited_updater_is_ignored(self):
@@ -93,7 +93,7 @@ class MacPlatformTests(unittest.TestCase):
 class SafeMacReplacementTests(unittest.TestCase):
  def bundle(self,root,name,value):
   path=root/name;(path/'Contents/MacOS').mkdir(parents=True)
-  (path/'Contents/MacOS/DiscordTunnelPilot').write_text(value)
+  (path/'Contents/MacOS/DTunnel').write_text(value)
   return path
  def test_unknown_installing_directory_is_preserved(self):
   with tempfile.TemporaryDirectory() as temp:
@@ -105,9 +105,9 @@ class SafeMacReplacementTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);source=self.bundle(root,'Source.app','new');target=self.bundle(root,'Discord Tünel.app','old')
    app.copy_mac_bundle(source,target,True)
-   self.assertEqual((target/'Contents/MacOS/DiscordTunnelPilot').read_text(),'new')
+   self.assertEqual((target/'Contents/MacOS/DTunnel').read_text(),'new')
    backups=list(root.glob('Discord Tünel.app.previous-*'));self.assertEqual(len(backups),1)
-   self.assertEqual((backups[0]/'Contents/MacOS/DiscordTunnelPilot').read_text(),'old')
+   self.assertEqual((backups[0]/'Contents/MacOS/DTunnel').read_text(),'old')
  def test_foreign_app_stays_unchanged_even_with_marker(self):
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);source=self.bundle(root,'Source.app','new');target=root/'Discord Tünel.app';target.mkdir();(target/'keep.txt').write_text('mine')
@@ -117,11 +117,11 @@ class SafeMacReplacementTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as temp:
    root=Path(temp);source=self.bundle(root,'Source.app','new');target=self.bundle(root,'Discord Tünel.app','old');original=Path.rename
    def rename(path,destination):
-    if path.name=='DiscordTunnel.app':raise OSError('synthetic swap failure')
+    if path.name=='DTunnel.app':raise OSError('synthetic swap failure')
     return original(path,destination)
    with patch.object(Path,'rename',rename):
     with self.assertRaises(OSError):app.copy_mac_bundle(source,target,True)
-   self.assertEqual((target/'Contents/MacOS/DiscordTunnelPilot').read_text(),'old')
+   self.assertEqual((target/'Contents/MacOS/DTunnel').read_text(),'old')
 
 
 # Isolate from the real ~/Library/Application Support/discord on the test machine.

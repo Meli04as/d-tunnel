@@ -13,7 +13,7 @@ res = {}
 with patch('portable_app.discord_root', return_value=disc), patch('portable_app.byedpi_path', return_value=bd), \
      patch('portable_app.show', side_effect=lambda *a, **k: shown.append(a)), \
      patch.object(sys, 'frozen', True, create=True), \
-     patch.object(sys, 'executable', str(built/'Contents/MacOS/DiscordTunnelPilot')):
+     patch.object(sys, 'executable', str(built/'Contents/MacOS/DTunnel')):
     target = home/'Applications/Discord Tünel.app'
     src_links = sorted(str(p.relative_to(built)) for p in built.rglob('*') if p.is_symlink())
     unrelated = home/'Applications/Discord Tünel.app.installing'
@@ -33,14 +33,14 @@ with patch('portable_app.discord_root', return_value=disc), patch('portable_app.
     res['new_links_equal'] = sorted(str(p.relative_to(target)) for p in target.rglob('*') if p.is_symlink()) == src_links
     res['unrelated_installing_preserved'] = (unrelated/'keep.txt').read_text() == 'mine'
     res['other_app_preserved'] = (other/'k').read_text() == 'o'
-    res['leftover_install_containers'] = [p.name for p in (home/'Applications').glob('.DiscordTunnel-install-*')]
+    res['leftover_install_containers'] = [p.name for p in (home/'Applications').glob('.DTunnel-install-*')]
     v = subprocess.run(['codesign','--verify','--deep','--strict',str(target)],capture_output=True,text=True)
     res['installed_codesign_verify_rc'] = v.returncode
     # rollback with real bundle
     (target/'Contents/Resources/ROLLMARK').write_text('before-fail')
     orig = Path.rename
     def bad(path, dest):
-        if path.name == 'DiscordTunnel.app': raise OSError('synthetic swap failure')
+        if path.name == 'DTunnel.app': raise OSError('synthetic swap failure')
         return orig(path, dest)
     try:
         with patch.object(Path, 'rename', bad):
@@ -49,7 +49,7 @@ with patch('portable_app.discord_root', return_value=disc), patch('portable_app.
     except OSError:
         res['rollback_raised'] = True
     res['rollback_restored'] = (target/'Contents/Resources/ROLLMARK').read_text() == 'before-fail'
-    res['rollback_left_staged_container'] = len(list((home/'Applications').glob('.DiscordTunnel-install-*')))
+    res['rollback_left_staged_container'] = len(list((home/'Applications').glob('.DTunnel-install-*')))
     res['rollback_backups_total'] = len(list((home/'Applications').glob('Discord Tünel.app.previous-*')))
     res['unrelated_still_preserved'] = (unrelated/'keep.txt').read_text() == 'mine'
     # symlink target refusal

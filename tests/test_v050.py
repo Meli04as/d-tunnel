@@ -181,7 +181,7 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name) / 'state'
         self.folder.mkdir()
-        (self.folder / 'installation.json').write_text(json.dumps({'product': 'DiscordTunnelPilot'}))
+        (self.folder / 'installation.json').write_text(json.dumps({'product': 'DTunnel'}))
         self.exe = Path(self.temp.name) / 'DTunnel-Setup.exe'
         self.exe.write_text('new build')
 
@@ -210,9 +210,9 @@ class WindowsUpdateInstallTests(unittest.TestCase):
         calls = self.install(running=True, autostart=True)
         calls['send'].assert_called_once_with(self.folder, 'kapat')
         calls['ask'].assert_not_called()
-        self.assertEqual((self.folder / 'DiscordTunnel.exe').read_text(), 'new build')
-        calls['enable'].assert_called_once_with(self.folder / 'DiscordTunnel.exe')
-        self.assertEqual(calls['spawn'].call_args[0][0], [str(self.folder / 'DiscordTunnel.exe'), '--launch'])
+        self.assertEqual((self.folder / 'DTunnel.exe').read_text(), 'new build')
+        calls['enable'].assert_called_once_with(self.folder / 'DTunnel.exe')
+        self.assertEqual(calls['spawn'].call_args[0][0], [str(self.folder / 'DTunnel.exe'), '--launch'])
 
     def test_idle_update_only_says_done(self):
         calls = self.install(running=False, autostart=False)
@@ -258,13 +258,13 @@ class ReviewFixTests(unittest.TestCase):
                 updater.parse_version(bad)
 
     def test_locked_target_is_left_intact_and_stage_removed(self):
-        source, target = self.root / 'new.exe', self.root / 'DiscordTunnel.exe'
+        source, target = self.root / 'new.exe', self.root / 'DTunnel.exe'
         source.write_text('new'); target.write_text('old')
         with patch('portable_app.os.replace', side_effect=PermissionError), patch('portable_app.time.sleep'):
             with self.assertRaises(RuntimeError):
                 app.replace_file(source, target, attempts=3)
         self.assertEqual(target.read_text(), 'old')
-        self.assertFalse((self.root / 'DiscordTunnel.exe.new').exists())
+        self.assertFalse((self.root / 'DTunnel.exe.new').exists())
         app.replace_file(source, target)
         self.assertEqual(target.read_text(), 'new')
 
@@ -272,7 +272,8 @@ class ReviewFixTests(unittest.TestCase):
         data = json.loads(manifest())
         path = self.root / data['dosyalar']['windows']['ad']
         path.write_bytes(PAYLOAD + b'!')
-        with patch('updater._detached') as start, patch('updater.platform_key', return_value='windows'):
+        with patch('updater._detached') as start, patch('updater.platform_key', return_value='windows'), \
+                patch.object(updater.sys, 'platform', 'win32'):  # Windows branch on every OS
             with self.assertRaises(updater.UpdateError):
                 updater.start_install(path, data)
             start.assert_not_called()
@@ -291,7 +292,7 @@ class ReviewFixTests(unittest.TestCase):
                          ['D-Tunnel.app.previous-2', 'D-Tunnel.app.previous-3'])
 
     def test_update_refuses_same_or_older_than_installed(self):
-        (self.root / 'installation.json').write_text(json.dumps({'product': 'DiscordTunnelPilot',
+        (self.root / 'installation.json').write_text(json.dumps({'product': 'DTunnel',
                                                                  'version': app.VERSION}))
         with patch('portable_app.state_root', return_value=self.root), \
                 patch('portable_app.discord_root', return_value=self.root), patch('portable_app.byedpi_path'), \

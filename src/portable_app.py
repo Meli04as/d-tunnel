@@ -27,7 +27,7 @@ from endpoint_policy import allowed_target
 from tls_trust import bundled_cafile, trusted_context
 from platform_support import (LOOPBACK, WINDOWS, ask, bundled_byedpi, byedpi_path, child_environment,
                               desktop_dir, discord_proxied, discord_root, discord_running, launch_discord,
-                              listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root)
+                              listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root, OLD_STATE_NAME)
 from integration import (promote_tray_icon, autostart_enabled, disable_autostart, enable_autostart, register_uninstall,
                          suppress_discord_autostart, unregister_uninstall)
 from report import build_report, log, redact, setup_logging
@@ -260,15 +260,15 @@ def wait_until(check, seconds):
 
 def stop_other_copies(folder):
     """Windows, uninstall fallback for an older copy that ignores requests: end only our own exe."""
-    target = str(folder / 'DiscordTunnel.exe').lower()
+    targets = {str(folder / name).lower() for name in (EXE_NAME, OLD_EXE_NAME)}
     mine = {os.getpid(), os.getppid()}
-    rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='DiscordTunnel.exe'\" | "
+    rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='" + EXE_NAME + "' OR Name='" + OLD_EXE_NAME + "'\" | "
                       'Select-Object ExecutablePath,ProcessId) | ConvertTo-Json -Compress') or []
     if isinstance(rows, dict):
         rows = [rows]
     for row in rows:
         pid = int(row.get('ProcessId') or 0)
-        if (row.get('ExecutablePath') or '').lower() == target and pid and pid not in mine:
+        if (row.get('ExecutablePath') or '').lower() in targets and pid and pid not in mine:
             log.info('uninstall: ending an older running copy')
             subprocess.run(['taskkill.exe', '/PID', str(pid), '/T', '/F'], capture_output=True,
                            timeout=10, creationflags=0x08000000)
@@ -495,11 +495,11 @@ def copy_mac_bundle(source_app, app, owns_marker, backup_dir=None):
         raise RuntimeError('Hedef uygulama bağlantı dosyası; korunuyor.')
     if app.exists() and (not owns_marker or not any(
             (app/'Contents/MacOS'/name).is_file()
-            for name in ('DiscordTunnelPilot', 'DiscordTunnel'))):
+            for name in MAC_EXE_NAMES)):
         raise RuntimeError('Aynı adlı uygulama bu ürüne ait değil; korunuyor.')
     app.parent.mkdir(parents=True, exist_ok=True)
-    container = Path(tempfile.mkdtemp(prefix='.DiscordTunnel-install-', dir=app.parent))
-    staging = container/'DiscordTunnel.app'
+    container = Path(tempfile.mkdtemp(prefix='.DTunnel-install-', dir=app.parent))
+    staging = container/'DTunnel.app'
     previous = None
     try:
         shutil.copytree(source_app, staging, symlinks=True)
@@ -550,10 +550,13 @@ def old_shortcut_paths():
     return [path.with_name(name) for path in shortcut_paths() for name in ('Discord Tunnel.lnk', 'Discord Tünel.lnk')]
 
 
-def make_shortcut(path, target, icon):
-    """Create or refresh our shortcut; a same-named shortcut of another program is preserved."""
+def make_shortcut(path, target, icon, replaces=()):
+    """Create or refresh our shortcut; a same-named shortcut of another program is preserved.
+    `replaces`: older paths of our own exe (pre-0.5.0 name); a shortcut pointing there is re-pointed."""
+    ours = '@(' + ','.join(_ps_quote(item) for item in (target,) + tuple(replaces)) + ')'
     script = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut(' + _ps_quote(path) + ');'
-              'if($s.TargetPath -and (($s.TargetPath -ne ' + _ps_quote(target) + ") -or "
+              '$o=' + ours + ';'
+              'if($s.TargetPath -and (($o -notcontains $s.TargetPath) -or '
               "($s.Arguments -ne '--launch'))){throw 'Foreign shortcut preserved'};"
               '$s.TargetPath=' + _ps_quote(target) + ";$s.Arguments='--launch';"
               '$s.IconLocation=' + _ps_quote(icon) + ";$s.Description='D-Tunnel';"
@@ -573,13 +576,25 @@ def remove_shortcut(path, target):
     _quiet(powershell, script)
 
 
+# Names used before 0.5.0 (0.4.x and early 0.5.0 builds). Still recognised for several versions so an
+# install over an old one can find, close, move and clean up everything of the old install.
+PRODUCT, OLD_PRODUCT = 'DTunnel', 'DiscordTunnelPilot'
+EXE_NAME, OLD_EXE_NAME = 'DTunnel.exe', 'DiscordTunnel.exe'
+MAC_EXE_NAMES = ('DTunnel', 'DiscordTunnelPilot', 'DiscordTunnel')
+
+
+def old_state_root():
+    """Pre-0.5.0 state folder: the sibling of the new one (so tests that patch state_root stay in a temp dir)."""
+    return state_root().with_name(OLD_STATE_NAME)
+
+
 def read_marker(folder):
     marker = folder / 'installation.json'
     if not marker.exists():
         return None
     try:
         data = json.loads(marker.read_text(encoding='utf-8'))
-        if data.get('product') != 'DiscordTunnelPilot':
+        if data.get('product') not in (PRODUCT, OLD_PRODUCT):
             raise ValueError('Foreign product')
         return data
     except (ValueError, OSError):
@@ -595,7 +610,7 @@ def tunnel_running(folder):
 
 
 def write_marker(marker, app=None):
-    data = {'product': 'DiscordTunnelPilot', 'version': VERSION, 'platform': sys.platform}
+    data = {'product': PRODUCT, 'version': VERSION, 'platform': sys.platform}
     if app is not None:
         data['app'] = str(app)
     marker.write_text(json.dumps(data), encoding='utf-8')
@@ -633,7 +648,7 @@ def in_applications(bundle):
 
 def is_our_bundle(path):
     return (path.is_dir() and not path.is_symlink() and
-            any((path / 'Contents/MacOS' / name).is_file() for name in ('DiscordTunnelPilot', 'DiscordTunnel')))
+            any((path / 'Contents/MacOS' / name).is_file() for name in MAC_EXE_NAMES))
 
 
 def retire_other_copies(app, folder):
@@ -663,7 +678,7 @@ def installed_app(folder):
 
 def autostart_target():
     if WINDOWS:
-        target = state_root() / 'DiscordTunnel.exe'
+        target = state_root() / EXE_NAME
     else:
         target = installed_app(state_root()) / 'Contents/MacOS' / Path(sys.executable).name
     if not target.is_file():
@@ -713,6 +728,157 @@ def close_running_app(folder, why):
     return True
 
 
+def _free_name(directory, name):
+    candidate, number = directory / name, 1
+    while candidate.exists() or candidate.is_symlink():
+        candidate = directory / ('%s.%d' % (name, number))
+        number += 1
+    return candidate
+
+
+def _marker_product(folder):
+    try:
+        return json.loads((folder / 'installation.json').read_text(encoding='utf-8')).get('product')
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _contains(item, path):
+    try:
+        Path(path).resolve().relative_to(item.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _is_runtime_file(name):
+    """Lock, status and request files of the old app: runtime state, not user data."""
+    return name in ('app.lock', 'runtime.lock', 'status.json', 'status.tmp', 'ayarlar.tmp') or name.startswith('istek-')
+
+
+def _can_move(item):
+    """Preflight: a rename to another name and back fails while the file or folder is in use (Windows)."""
+    probe = item.with_name(item.name + '.dt-deneme')
+    try:
+        os.rename(item, probe)
+    except OSError:
+        return False
+    try:
+        os.rename(probe, item)
+    except OSError:
+        return False
+    return True
+
+
+def _rollback(moved):
+    """Put everything moved so far back where it was, so the old install stays runnable."""
+    for source, target in reversed(moved):
+        try:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(target), str(source))
+        except OSError:
+            log.info('rollback could not restore %s', source.name)
+    del moved[:]
+
+
+def _move_old_data(old, folder, keep=()):
+    """Move (never delete) the old state folder's data into the new one; returns the list of moves.
+    - 'guncelleme' and anything holding a path in `keep` (the running installer / mounted image) stay put.
+    - Runtime files (locks, status, requests) are not carried over.
+    - Settings: the old ayarlar.json wins over a new one unless the new folder already holds a completed
+      0.5.0 install (its marker is the new product); the displaced new file goes to eski-kurulum/.
+    - A new tunnel.log (created at startup) is kept; the old log becomes tunnel.log.eski.
+    - Any other name that exists in the new folder is not overwritten: the old copy goes to eski-kurulum/.
+    - All items are checked first; the old exe moves last, then the marker. A failure rolls everything back."""
+    folder.mkdir(parents=True, exist_ok=True)
+    leftovers = folder / 'eski-kurulum'
+    completed = _marker_product(folder) == PRODUCT
+    exe_names = (OLD_EXE_NAME, OLD_EXE_NAME + '.new')
+    items = [item for item in old.iterdir() if not _is_runtime_file(item.name) and item.name != 'guncelleme'
+             and not any(_contains(item, path) for path in keep)]
+    items.sort(key=lambda path: 2 if path.name == 'installation.json' else 1 if path.name in exe_names else 0)
+    blocked = [item.name for item in items if not _can_move(item)]
+    if blocked:
+        raise RuntimeError('Eski D-Tunnel dosyaları kullanımda olduğu için taşınamadı (' + ', '.join(blocked) +
+                           '); hiçbir şey taşınmadı ve silinmedi. Bilgisayarı yeniden başlatıp kurulumu '
+                           'tekrar çalıştırın.')
+    moved = []
+    try:
+        for item in items:
+            target = folder / item.name
+            if WINDOWS and item.name in exe_names:
+                # The old program file is kept as a previous version, not deleted.
+                (folder / 'onceki-surumler').mkdir(exist_ok=True)
+                target = _free_name(folder / 'onceki-surumler', item.name)
+            elif target.exists() or target.is_symlink():
+                if item.name == 'ayarlar.json' and not completed:
+                    leftovers.mkdir(exist_ok=True)
+                    parked = _free_name(leftovers, item.name)
+                    shutil.move(str(target), str(parked))
+                    moved.append((target, parked))
+                elif item.name == 'tunnel.log':
+                    target = _free_name(folder, 'tunnel.log.eski')
+                else:
+                    leftovers.mkdir(exist_ok=True)
+                    target = _free_name(leftovers, item.name)
+            shutil.move(str(item), str(target))
+            moved.append((item, target))
+    except OSError:
+        _rollback(moved)
+        raise RuntimeError('Eski D-Tunnel dosyaları yeni klasöre taşınırken bir sorun çıktı; taşınanlar geri '
+                           'konuldu, eski kurulum çalışır durumda ve hiçbir şey silinmedi. Bilgisayarı yeniden '
+                           'başlatıp kurulumu tekrar çalıştırın.') from None
+    for item in old.iterdir():
+        if _is_runtime_file(item.name):
+            _quiet(item.unlink)  # our own runtime files of the closed old app
+    try:
+        old.rmdir()  # only succeeds when it is empty
+    except OSError:
+        pass
+    return moved
+
+
+def migrate_old_install(update=False, keep=()):
+    """0.5.0 renamed the state folder, program file, registry entries and LaunchAgent. Bring an older
+    install (0.4.x or an earlier 0.5.0 build) over before the new files are written. Safe to repeat:
+    without an old install it does nothing. Returns what the install step needs to know."""
+    result = {'migrated': False, 'was_running': False, 'was_app': False, 'was_autostart': False, 'moved': []}
+    folder, old = state_root(), old_state_root()
+    if old == folder or not old.is_dir():
+        return result
+    try:
+        if read_marker(old) is None:
+            return result  # no marker: not (or no longer) an install of ours; leave it alone
+    except RuntimeError:
+        return result
+    result['was_running'] = tunnel_running(old)
+    result['was_app'] = result['was_running'] or app_running(old)
+    result['was_autostart'] = bool(_quiet(autostart_enabled))
+    if result['was_app']:
+        # The old copy listens for the close request in its own (old) folder.
+        if result['was_running'] and not update and not ask(
+                'Eski D-Tunnel şu an açık.\n\nKapatıp yeni sürümü kurayım mı? Discord birkaç '
+                'saniyeliğine kapanır; kurulumdan sonra tünelle yeniden açabilirsiniz.'):
+            raise RuntimeError("D-Tunnel şu an çalışıyor. Discord'u kapatın, 20 saniye bekleyip "
+                               'kurulumu yeniden çalıştırın.')
+        if not close_running_app(old, 'rename'):
+            raise RuntimeError('Eski D-Tunnel kapanmadı; yeni sürüm kurulmadı ve hiçbir dosya taşınmadı. '
+                               'Bilgisayarı yeniden başlatıp kurulumu tekrar çalıştırın.')
+    result['moved'] = _move_old_data(old, folder, keep)
+    if not WINDOWS and (old / 'ayarlar.json', folder / 'ayarlar.json') in result['moved']:
+        # The bundle id changed (app.dtunnel), so macOS forgets the Full Disk Access grant. Forget that
+        # the permission was already asked this version: the dock setting then prompts once again at start.
+        def forget_ask():
+            path = folder / 'ayarlar.json'
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if data.pop('tam_disk_soruldu', None) is not None:
+                path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        _quiet(forget_ask)
+    log.info('migrated the old install to %s', folder.name)
+    result['migrated'] = True
+    return result
+
+
 def install(update=False, dmg_mount=None):
     """First install, or with update=True the silent in-app update: same steps, no questions;
     the old copy is closed first and Discord is opened through the tunnel again if it was."""
@@ -723,6 +889,16 @@ def install(update=False, dmg_mount=None):
             open_url('https://discord.com/download')
         raise RuntimeError("Discord'u kurduktan sonra bu kurulum dosyasını yeniden çalıştırın.")
     byedpi_path()  # All preconditions before writing installation files.
+    if update:  # refuse before anything is closed or moved
+        current = _quiet(read_marker, folder) or _quiet(read_marker, old_state_root())
+        if current is None:
+            raise RuntimeError('Güncellenecek D-Tunnel kurulumu bulunamadı.')
+        if current.get('version') and _quiet(updater.is_newer, VERSION, current['version']) is not True:
+            raise RuntimeError('Bu güncelleme kurulu sürümden (' + str(current['version']) + ') yeni değil; kurulmadı.')
+    # Paths of the running installer (it may live in the old guncelleme folder, or on a mounted image) are
+    # computed first and never moved.
+    keep = [Path(sys.executable)] + ([Path(dmg_mount)] if dmg_mount else []) + [p for p in [_quiet(current_bundle)] if p]
+    migration = migrate_old_install(update, keep)
     marker = folder / 'installation.json'
     old = read_marker(folder)
     owned = old is not None
@@ -733,10 +909,10 @@ def install(update=False, dmg_mount=None):
         installed = old.get('version')
         if installed and _quiet(updater.is_newer, VERSION, installed) is not True:
             raise RuntimeError('Bu güncelleme kurulu sürümden (' + str(installed) + ') yeni değil; kurulmadı.')
-        was_running = tunnel_running(folder)
-        was_app = was_running or app_running(folder)
-        was_autostart = bool(_quiet(autostart_enabled))
-        if was_app and not close_running_app(folder, 'update'):
+        was_running = tunnel_running(folder) or migration['was_running']
+        was_app = was_running or app_running(folder) or migration['was_app']
+        was_autostart = bool(_quiet(autostart_enabled)) or migration['was_autostart']
+        if (tunnel_running(folder) or app_running(folder)) and not close_running_app(folder, 'update'):
             raise RuntimeError('Eski D-Tunnel kapanmadı; güncelleme yapılmadı. Bilgisayarı yeniden başlatıp '
                                'D-Tunnel menüsünden Güncellemeler > Güncellemeyi kur deyin.')
     if folder.exists() and not tunnel_running(folder) and app_running(folder):
@@ -755,16 +931,22 @@ def install(update=False, dmg_mount=None):
     if WINDOWS:
         if not getattr(sys, 'frozen', False):
             raise RuntimeError('Windows için derlenmiş kurulum dosyasını kullanın.')
-        target = folder / 'DiscordTunnel.exe'
+        target = folder / EXE_NAME
         if target.exists() and not owned:
             raise RuntimeError('Hedefte başka dosya var; üzerine yazılmadı.')
         if Path(sys.executable).resolve() != target.resolve():
-            replace_file(Path(sys.executable), target)
+            try:
+                replace_file(Path(sys.executable), target)
+            except BaseException:
+                _rollback(migration['moved'])  # the old install (exe, marker, data) works again
+                raise
         write_marker(marker)
+        old_exes = (old_state_root() / OLD_EXE_NAME, folder / OLD_EXE_NAME)  # shortcuts made before 0.5.0
         for path in shortcut_paths():
-            make_shortcut(path, target, target)
+            make_shortcut(path, target, target, old_exes)
         for path in _quiet(old_shortcut_paths) or []:
-            remove_shortcut(path, target)
+            for exe in (target,) + old_exes:
+                remove_shortcut(path, exe)
         register_uninstall(target, VERSION, target.stat().st_size // 1024)
         start_target = target
     else:
@@ -790,12 +972,18 @@ def install(update=False, dmg_mount=None):
             if app.exists() and not (owned or is_our_bundle(app)):
                 raise RuntimeError('Aynı adlı uygulama var; üzerine yazılmadı.')
             app.parent.mkdir(parents=True, exist_ok=True)
-            copy_mac_bundle(source_app, app, True, folder / 'onceki-surumler.noindex')
+            try:
+                copy_mac_bundle(source_app, app, True, folder / 'onceki-surumler.noindex')
+            except BaseException:
+                _rollback(migration['moved'])
+                raise
         if owned or is_our_bundle(app):
             retire_other_copies(app, folder)
         write_marker(marker, app)
         start_target = app / 'Contents/MacOS' / Path(sys.executable).name
     log.info('installed %s%s', VERSION, ' (update)' if update else '')
+    if migration['migrated'] and migration['was_autostart'] and not update:
+        _quiet(enable_autostart, start_target)  # was on under the old name: keep it, under the new one
     if update:
         if was_autostart:
             _quiet(enable_autostart, start_target)  # the Mac app may have a new name/place now
@@ -812,9 +1000,11 @@ def install(update=False, dmg_mount=None):
             show('D-Tunnel ' + VERSION + ' sürümüne güncellendi.' +
                  (" Discord'u yine D-Tunnel simgesinden açın." if was_app else ''))
         return
-    if ask('Kurulum tamam.\n\nBilgisayar açılınca Discord kendiliğinden tünelle başlasın mı? (Önerilir)\n\n'
-           "Evet derseniz Discord'un kendi otomatik açılması bu ayarla değiştirilir; "
-           'kaldırınca eski haline döner.'):
+    if migration['migrated'] and migration['was_autostart']:
+        pass  # already re-created above; the user chose it before, no need to ask again
+    elif ask('Kurulum tamam.\n\nBilgisayar açılınca Discord kendiliğinden tünelle başlasın mı? (Önerilir)\n\n'
+             "Evet derseniz Discord'un kendi otomatik açılması bu ayarla değiştirilir; "
+             'kaldırınca eski haline döner.'):
         enable_autostart(start_target)
     else:
         _quiet(disable_autostart)
@@ -831,61 +1021,79 @@ def uninstall(from_tray=False):
     """Remove only our own files, shortcuts and entries. Discord itself is not touched."""
     folder = state_root()
     data = read_marker(folder)
-    busy = not from_tray and folder.exists() and (tunnel_running(folder) or app_running(folder))
+    # An install from before 0.5.0 may still be there (names kept for several versions): clean it too,
+    # but only when its marker proves it is ours.
+    old_folder = old_state_root()
+    old_data = _quiet(read_marker, old_folder) if old_folder != folder and old_folder.is_dir() else None
+    # After a migration the old folder may only keep our downloaded installer (guncelleme/).
+    old_left = old_data is not None or (old_folder != folder and (old_folder / 'guncelleme').is_dir())
+    folders = [folder] + ([old_folder] if old_left else [])
+    running = [item for item in folders if item.exists() and (tunnel_running(item) or app_running(item))]
+    busy = not from_tray and bool(running)
     if not ask('D-Tunnel kaldırılsın mı?\n\nDiscord uygulamasına ve hesabınıza dokunulmaz. '
                + ('Discord kapatılacak; sonra normal Discord simgesinden açabilirsiniz.'
                   if from_tray or busy else '')):
         return False
-    if busy:
+    for item in (running if busy else []):
         # Before 0.4.6 this refused ("önce Discord'u kapatın") and friends could not uninstall.
         log.info('uninstall: asking the running app to close')
-        _quiet(send_request, folder, 'kapat')
-        idle = lambda: not tunnel_running(folder) and not app_running(folder)
+        _quiet(send_request, item, 'kapat')
+        idle = lambda: not tunnel_running(item) and not app_running(item)
         if not wait_until(idle, 30):
             if WINDOWS:
-                _quiet(stop_other_copies, folder)
+                _quiet(stop_other_copies, item)
             if not wait_until(idle, 15):
                 raise RuntimeError('D-Tunnel kapanmadı. Bilgisayarı yeniden başlatıp tekrar kaldırmayı deneyin.')
     _quiet(disable_autostart)
     if WINDOWS:
-        target = folder / 'DiscordTunnel.exe'
+        exes = {folder / EXE_NAME, folder / OLD_EXE_NAME, old_folder / OLD_EXE_NAME}
         for path in (_quiet(shortcut_paths) or []) + (_quiet(old_shortcut_paths) or []):
-            remove_shortcut(path, target)
+            for exe in exes:
+                remove_shortcut(path, exe)
         _quiet(unregister_uninstall)
-        names = ['DiscordTunnel.exe', 'installation.json', 'status.json', 'status.tmp', 'tunnel.log',
+        names = [EXE_NAME, OLD_EXE_NAME, 'installation.json', 'status.json', 'status.tmp', 'tunnel.log',
                  'tunnel.log.1', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'istek-ac.alindi',
-                 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp', 'neler-yeni.html', 'DiscordTunnel.exe.new']
+                 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp', 'neler-yeni.html', EXE_NAME + '.new',
+                 OLD_EXE_NAME + '.new', 'onceki-surumler\\' + OLD_EXE_NAME]
         # Runs after this process exits (files are unlocked then). Only named files; the folder
         # is removed only if empty, so a kept autostart backup survives.
         script = ('try{Wait-Process -Id ' + str(os.getpid()) + ' -Timeout 300 -ErrorAction Stop}catch{};'
-                  'Start-Sleep -Seconds 1;$f=' + _ps_quote(folder) + ';foreach($n in @(' +
+                  'Start-Sleep -Seconds 1;foreach($f in @(' + ','.join(_ps_quote(item) for item in folders) + ')){'
+                  'if(-not(Test-Path -LiteralPath $f)){continue};foreach($n in @(' +
                   ','.join(_ps_quote(n) for n in names) + ')){for($i=0;$i -lt 10;$i++){'
                   '$p=Join-Path $f $n;if(-not(Test-Path -LiteralPath $p)){break};'
                   'try{Remove-Item -LiteralPath $p -Force -ErrorAction Stop;break}catch{Start-Sleep 1}}};'
+                  # The kept previous-version folder, only if it is now empty.
+                  '$o=Join-Path $f \'onceki-surumler\';if(Test-Path -LiteralPath $o){'
+                  # Only our own old program copies; eski-kurulum/ (user data) is never touched.
+                  'Get-ChildItem -LiteralPath $o -File -Filter \'DiscordTunnel*.exe\' | Remove-Item -Force;'
+                  'if(-not(Get-ChildItem -LiteralPath $o -Force)){Remove-Item -LiteralPath $o -Force}};'
                   # Update downloads: only our installer files, one by one; the folder only if then empty.
                   '$u=Join-Path $f \'guncelleme\';if(Test-Path -LiteralPath $u){'
                   'Get-ChildItem -LiteralPath $u -File -Filter \'DTunnel-*\' | Remove-Item -Force;'
                   'if(-not(Get-ChildItem -LiteralPath $u -Force)){Remove-Item -LiteralPath $u -Force}};'
-                  'if(-not(Get-ChildItem -LiteralPath $f -Force)){Remove-Item -LiteralPath $f -Force}')
+                  'if(-not(Get-ChildItem -LiteralPath $f -Force)){Remove-Item -LiteralPath $f -Force}}')
         spawn_detached(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
                         '-Command', script], 0x08000000)  # no DETACHED_PROCESS: PowerShell needs a (hidden) console
     else:
+        data = data or old_data
         app = Path(data['app']) if data and data.get('app') else Path.home() / 'Applications' / APP_NAME
         if data is not None and app.exists() and not app.is_symlink():
             _quiet(_trash, app)
-        for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
-                     'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'ayarlar.json',
-                     'ayarlar.tmp', 'neler-yeni.html'):
-            try:
-                (folder / name).unlink()
-            except OSError:
-                pass
-        updates = folder / 'guncelleme'
-        if updates.is_dir():
-            if (updates / 'mnt').is_dir():
-                _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
-                       capture_output=True, timeout=60)
-            _quiet(shutil.rmtree, updates)
+        for item in folders:
+            for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
+                         'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'ayarlar.json',
+                         'ayarlar.tmp', 'neler-yeni.html'):
+                try:
+                    (item / name).unlink()
+                except OSError:
+                    pass
+            updates = item / 'guncelleme'
+            if updates.is_dir():
+                if (updates / 'mnt').is_dir():
+                    _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
+                           capture_output=True, timeout=60)
+                _quiet(shutil.rmtree, updates)
     show('D-Tunnel kaldırıldı.' + ('' if WINDOWS else ' Uygulama Çöp Sepeti\'ne taşındı.'))
     return True
 

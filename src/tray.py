@@ -87,7 +87,7 @@ class Tray:
         on = lambda _: is_running()
         available = lambda: (a.get('update_available') or (lambda: None))()
         off = lambda _: not is_running()
-        self.icon = pystray.Icon('DiscordTunnel', make_image('starting'), 'D-Tunnel', menu(
+        self.icon = pystray.Icon('DTunnel', make_image('starting'), 'D-Tunnel', menu(
             item('D-Tunnel ' + version, None, enabled=False),
             item(lambda _: 'Durum: ' + self.text, None, enabled=False),
             item(lambda _: 'Yeni sürüm hazır: ' + str(available()) + ' (kurmak için tıklayın)',

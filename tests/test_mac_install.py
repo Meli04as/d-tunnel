@@ -47,11 +47,11 @@ class MacInstallTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
     def fake_bundle(self):
-        bundle = Path(self.temp.name) / 'src' / 'DiscordTunnelPilot.app'
+        bundle = Path(self.temp.name) / 'src' / 'DTunnel.app'
         (bundle / 'Contents/MacOS').mkdir(parents=True)
-        exe = bundle / 'Contents/MacOS/DiscordTunnelPilot'
+        exe = bundle / 'Contents/MacOS/DTunnel'
         exe.write_text('bin')
-        (bundle / 'Contents/MacOS/link').symlink_to('DiscordTunnelPilot')
+        (bundle / 'Contents/MacOS/link').symlink_to('DTunnel')
         return bundle, exe
 
     def install_frozen(self, bundle, exe):
@@ -67,9 +67,9 @@ class MacInstallTests(unittest.TestCase):
         target = self.home / 'Applications/D-Tunnel.app'
         self.assertTrue((target / 'Contents/MacOS/link').is_symlink())
         marker = json.loads((app.state_root() / 'installation.json').read_text())
-        self.assertEqual(marker['product'], 'DiscordTunnelPilot')
+        self.assertEqual(marker['product'], 'DTunnel')
         # 0.2.0: no completion alert; headless ask() declines autostart, so no LaunchAgent is written.
-        self.assertFalse((self.home / 'Library/LaunchAgents/local.discordtunnel.pilot.plist').exists())
+        self.assertFalse((self.home / 'Library/LaunchAgents/app.dtunnel.plist').exists())
         # Reinstall over own product is allowed.
         self.install_frozen(bundle, exe)
 
@@ -90,7 +90,7 @@ class MacInstallTests(unittest.TestCase):
         (foreign / 'keep.txt').write_text('mine')
         folder = app.state_root()
         folder.mkdir(parents=True)
-        (folder / 'installation.json').write_text(json.dumps({'product': 'DiscordTunnelPilot'}))
+        (folder / 'installation.json').write_text(json.dumps({'product': 'DTunnel'}))
         with self.assertRaises(RuntimeError):
             self.install_frozen(bundle, exe)
         self.assertEqual((foreign / 'keep.txt').read_text(), 'mine')
@@ -101,21 +101,21 @@ class MacInstallTests(unittest.TestCase):
         system = Path(self.temp.name) / 'system-Applications'
         dragged = system / 'D-Tunnel.app'
         (dragged / 'Contents/MacOS').mkdir(parents=True)
-        exe = dragged / 'Contents/MacOS/DiscordTunnelPilot'
+        exe = dragged / 'Contents/MacOS/DTunnel'
         exe.write_text('new')
         old = self.home / 'Applications/D-Tunnel.app'
         (old / 'Contents/MacOS').mkdir(parents=True)
-        (old / 'Contents/MacOS/DiscordTunnelPilot').write_text('old')
+        (old / 'Contents/MacOS/DTunnel').write_text('old')
         folder = app.state_root()
         folder.mkdir(parents=True)
-        (folder / 'installation.json').write_text(json.dumps({'product': 'DiscordTunnelPilot', 'version': '0.2.3'}))
+        (folder / 'installation.json').write_text(json.dumps({'product': 'DTunnel', 'version': '0.2.3'}))
         self.install_frozen(dragged, exe)
         marker = json.loads((folder / 'installation.json').read_text())
         self.assertEqual(Path(marker['app']).resolve(), dragged.resolve())
         self.assertEqual(exe.read_text(), 'new')
         self.assertFalse(old.exists())
         self.assertEqual(len(list((folder / 'onceki-surumler.noindex').iterdir())), 1)
-        self.assertFalse((self.home / 'Library/LaunchAgents/local.discordtunnel.pilot.plist').exists())
+        self.assertFalse((self.home / 'Library/LaunchAgents/app.dtunnel.plist').exists())
 
     def test_foreign_marker_blocks_install(self):
         bundle, exe = self.fake_bundle()
@@ -156,7 +156,7 @@ class MacInstallTests(unittest.TestCase):
         if not built:
             self.skipTest('DT_BUILT_APP not set')
         bundle = Path(built).resolve()
-        exe = bundle / 'Contents/MacOS/DiscordTunnelPilot'
+        exe = bundle / 'Contents/MacOS/DTunnel'
         self.install_frozen(bundle, exe)
         self.install_frozen(bundle, exe)  # reinstall over own copy with symlinks
         copy = self.home / 'Applications/D-Tunnel.app'
