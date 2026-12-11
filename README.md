@@ -35,11 +35,18 @@ Version 0.5.2 · [All releases](../../releases) · [Türkçe](#türkçe) · [Pri
 
 ## Screenshots
 
-| Tray menu | Updates | What's new |
-| --- | --- | --- |
-| <img src="docs/images/tray-menu-windows.png" width="260" alt="Tray menu"> | <img src="docs/images/updates-menu.png" width="300" alt="Updates submenu"> | <img src="docs/images/whats-new.png" width="300" alt="What's new page"> |
+<p align="center">
+  <img src="docs/images/showcase.png" alt="D-Tunnel menu on Windows and macOS">
+</p>
 
-The interface is in Turkish.
+Everything is in the tray icon (menu bar on macOS): start or stop the tunnel, open a tunneled browser for
+Discord's login checks, updates, problem reports and uninstall.
+
+<p align="center">
+  <img src="docs/images/whats-new.png" width="640" alt="What's new page">
+</p>
+
+The *Neler yeni* (What's new) page lists what changed in each version. The interface is in Turkish.
 
 ## Install
 
