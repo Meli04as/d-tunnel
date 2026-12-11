@@ -31,6 +31,7 @@ def lifecycle_patches(stack, running, proxied=None, clock=None, ask=False, quit_
                         ('discord_proxied', dict(side_effect=proxied or [True] * 50)),
                         ('ask', dict(return_value=ask)),
                         ('quit_discord', dict(return_value=quit_ok)),
+                        ('running_distribution', dict(return_value=None)),  # no real process query
                         ('suppress_discord_autostart', dict(return_value=False)),
                         ('test_transport', dict(new_callable=AsyncMock, return_value=True)),
                         ('start_owned_upstream', dict(new_callable=AsyncMock, return_value=(child, 55555))),
