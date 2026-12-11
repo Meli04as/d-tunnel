@@ -6,7 +6,8 @@
       "Program artık D-Tunnel adını taşıyor. Ayarların ve kısayolların kendiliğinden taşınır.",
       "Güncellemeler menüsü: yeni sürüm çıkınca haber verir, onay verince tek tıkla kurar.",
       "Neler yeni sayfası: her sürümde neyin eklendiğini ve hangi hatanın düzeldiğini gösterir.",
-      "Güncellemeler dijital mühürle doğrulanır; mühürsüz ya da değiştirilmiş dosya kurulmaz."
+      "Güncellemeler dijital mühürle doğrulanır; mühürsüz ya da değiştirilmiş dosya kurulmaz.",
+      "Sorun raporu artık tek tıkla geliştiriciye gönderilebilir; hata olunca (izin verirseniz) kendiliğinden gider."
     ],
     "duzeltilen": [
       "Sorun raporundaki eski kayıt satırlarında bilgisayarın kullanıcı adı görünebiliyordu; artık gizleniyor."

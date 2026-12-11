@@ -21,6 +21,7 @@ import threading
 from pathlib import Path
 
 import bridge
+import error_report
 from bridge import Bridge
 from client_identity import valid_https_destination, verified_discord_connection
 from endpoint_policy import allowed_target
@@ -1153,9 +1154,39 @@ def problem_report():
         target = Path.home()
     path = build_report(folder, target, facts)
     log.info('problem report created')
+    if error_report.enabled():
+        # The zip stays on the desktop as a fallback; sending is only done after an explicit yes.
+        if ask(error_report.ASK_MANUAL):
+            result = error_report.send_manual(path)
+            if result == 'off':
+                pass  # unattended run: nothing is sent, same message as without a report address
+            elif result == 'ok':
+                show(error_report.SENT_TEXT)
+                return
+            elif result == 'limit':
+                show(error_report.LIMIT_TEXT)
+                return
+            else:
+                reveal(path)
+                show(error_report.failed_text(path.name), error=True)
+                return
     reveal(path)
     show('Sorun raporu masaüstüne kaydedildi:\n' + path.name +
          '\n\nBu dosyayı size D-Tunnel\'i veren kişiye gönderin. Şifre veya hesap bilgisi içermez.')
+
+
+# Messages that are the user's own choice, not a bug: never reported.
+EXPECTED_ERRORS = ('Discord açık bırakıldı', "D-Tunnel zaten çalışıyor")
+
+
+def report_tunnel_error(error, text):
+    """Automatic report for a tunnel that stopped with an error (only if the user allowed it)."""
+    if isinstance(error, RuntimeError):
+        if not text.startswith(EXPECTED_ERRORS):
+            error_report.report_auto('tunnel_error', 'error', message=text)
+    else:
+        error_report.report_auto('tunnel_crash', 'error',
+                                 exc_info=(type(error), error, error.__traceback__))
 
 
 def run_bounded(coro, teardown=3):
@@ -1239,6 +1270,14 @@ def run_app(autostart=False):
                 temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
                 os.replace(temp, path)
             return data
+
+    error_report.init(VERSION, state_root, lambda key: settings().get(key),
+                      lambda key, value: settings({key: value}), ask)
+    error_report.install_hooks()
+
+    def toggle_auto_report():
+        # Switching on/off is an explicit choice; it also ends the "not asked yet" state.
+        settings({error_report.CONSENT_KEY: settings().get(error_report.CONSENT_KEY) is not True})
 
     def tunnel_browser(url='https://discord.com/login'):
         if not CURRENT['port']:
@@ -1420,6 +1459,8 @@ def run_app(autostart=False):
                         'quit': quit_app, 'uninstall': do_uninstall,
                         'update_check': lambda: check_updates(manual=True), 'update_install': install_update,
                         'notes': show_notes, 'auto_update': toggle_auto_update,
+                        'report_on': error_report.enabled, 'auto_report': toggle_auto_report,
+                        'auto_report_on': lambda: settings().get(error_report.CONSENT_KEY) is True,
                         'auto_update_on': lambda: bool(settings().get('oto_guncelleme', True)),
                         'update_available': lambda: (update['available'] or {}).get('surum')},
               lambda: _quiet(autostart_enabled) or False, lambda: app['running'])
@@ -1510,6 +1551,7 @@ def run_app(autostart=False):
                 text = str(error) or ('Bağlantı zaman aşımına uğradı.' if isinstance(error, TimeoutError)
                                       else 'Beklenmeyen hata (' + type(error).__name__ + ').')
                 show(text + '\n\nTünel kapalı. Simge menüsünden "Tüneli başlat" ile yeniden deneyin.', error=True)
+                report_tunnel_error(error, text)
             finally:
                 app['running'] = False
                 if not WINDOWS and LAUNCH.get('dock_patch'):

@@ -87,6 +87,7 @@ class Tray:
         on = lambda _: is_running()
         available = lambda: (a.get('update_available') or (lambda: None))()
         off = lambda _: not is_running()
+        report_on = lambda: bool(a.get('report_on') and a['report_on']())
         self.icon = pystray.Icon('DTunnel', make_image('starting'), 'D-Tunnel', menu(
             item('D-Tunnel ' + version, None, enabled=False),
             item(lambda _: 'Durum: ' + self.text, None, enabled=False),
@@ -118,7 +119,10 @@ class Tray:
                 item('Neler yeni? (sürüm notları)', lambda: self._safe(a['notes'])),
                 item('Kendiliğinden denetle (günde bir)', lambda: self._safe(a['auto_update']),
                      checked=lambda _: a['auto_update_on']()))),
-            item('Sorun raporu oluştur', lambda: self._safe(a['report'])),
+            item(lambda _: 'Sorun raporu gönder' if report_on() else 'Sorun raporu oluştur',
+                 lambda: self._safe(a['report'])),
+            item('Hata olunca rapor gönder', lambda: self._safe(a['auto_report']),
+                 checked=lambda _: bool(a['auto_report_on']()), visible=lambda _: report_on()),
             item('Bilgisayar açılınca başlasın', lambda: self._safe(a['autostart']),
                  checked=lambda _: autostart_state()),
             menu.SEPARATOR,
