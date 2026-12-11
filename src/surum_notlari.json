@@ -1,41 +1,49 @@
 [
-  {
-    "surum": "0.5.0",
-    "tarih": "2026-12-11",
-    "yeni": [
-      "Program artık D-Tunnel adını taşıyor. Ayarların ve kısayolların kendiliğinden taşınır.",
-      "Güncellemeler menüsü: yeni sürüm çıkınca haber verir, onay verince tek tıkla kurar.",
-      "Neler yeni sayfası: her sürümde neyin eklendiğini ve hangi hatanın düzeldiğini gösterir.",
-      "Güncellemeler dijital mühürle doğrulanır; mühürsüz ya da değiştirilmiş dosya kurulmaz.",
-      "Sorun raporu artık tek tıkla geliştiriciye gönderilebilir; hata olunca (izin verirseniz) kendiliğinden gider."
-    ],
-    "duzeltilen": [
-      "Sorun raporundaki eski kayıt satırlarında bilgisayarın kullanıcı adı görünebiliyordu; artık gizleniyor."
-    ]
-  },
-  {
-    "surum": "0.4.7",
-    "tarih": "2026-12-10",
-    "yeni": [
-      "Tünel parçası kapanırsa kendini bir iki saniyede yeniden başlatır; Discord kopmaz.",
-      "Tünel beş dakikada bir denetlenir; bozulursa başka bir yöntem kendiliğinden denenir.",
-      "Sorun raporunda Discord'un kendi güncelleme hataları da yer alır (kişisel bilgi olmadan)."
-    ],
-    "duzeltilen": [
-      "Mac'te Tam Disk Erişimi sorusu her açılışta değil, her sürümde yalnız bir kez soruluyor."
-    ]
-  },
-  {
-    "surum": "0.4.6",
-    "tarih": "2026-12-10",
-    "yeni": [
-      "Discord'un yeni Windows başlatıcısı ve Discord 2.0 tanınıyor."
-    ],
-    "duzeltilen": [
-      "Bekçi Discord'u art arda kapatıp açıyor, sesli sohbetten düşürüyordu. Artık kapatmıyor, bir kez soruyor.",
-      "Discord'un güncelleyicisi de tünelden geçiyor; \"güncelleniyor\" ekranında takılı kalma azaldı.",
-      "Simgeye ikinci kez tıklamak hata vermiyor, Discord'u öne getiriyor.",
-      "Program açıkken de kaldırılabiliyor."
-    ]
-  }
+ {
+  "surum": "0.5.1",
+  "tarih": "2026-12-11",
+  "yeni": [],
+  "duzeltilen": [
+   "Kurulum dosyası sessiz kipte (--yes) çalıştırılınca açılan uygulama da sessiz kalıyor ve sorun raporu göndermiyordu; artık soruyor ve gönderiyor."
+  ]
+ },
+ {
+  "surum": "0.5.0",
+  "tarih": "2026-12-11",
+  "yeni": [
+   "Program artık D-Tunnel adını taşıyor. Ayarların ve kısayolların kendiliğinden taşınır.",
+   "Güncellemeler menüsü: yeni sürüm çıkınca haber verir, onay verince tek tıkla kurar.",
+   "Neler yeni sayfası: her sürümde neyin eklendiğini ve hangi hatanın düzeldiğini gösterir.",
+   "Güncellemeler dijital mühürle doğrulanır; mühürsüz ya da değiştirilmiş dosya kurulmaz.",
+   "Sorun raporu artık tek tıkla geliştiriciye gönderilebilir; hata olunca (izin verirseniz) kendiliğinden gider."
+  ],
+  "duzeltilen": [
+   "Sorun raporundaki eski kayıt satırlarında bilgisayarın kullanıcı adı görünebiliyordu; artık gizleniyor."
+  ]
+ },
+ {
+  "surum": "0.4.7",
+  "tarih": "2026-12-10",
+  "yeni": [
+   "Tünel parçası kapanırsa kendini bir iki saniyede yeniden başlatır; Discord kopmaz.",
+   "Tünel beş dakikada bir denetlenir; bozulursa başka bir yöntem kendiliğinden denenir.",
+   "Sorun raporunda Discord'un kendi güncelleme hataları da yer alır (kişisel bilgi olmadan)."
+  ],
+  "duzeltilen": [
+   "Mac'te Tam Disk Erişimi sorusu her açılışta değil, her sürümde yalnız bir kez soruluyor."
+  ]
+ },
+ {
+  "surum": "0.4.6",
+  "tarih": "2026-12-10",
+  "yeni": [
+   "Discord'un yeni Windows başlatıcısı ve Discord 2.0 tanınıyor."
+  ],
+  "duzeltilen": [
+   "Bekçi Discord'u art arda kapatıp açıyor, sesli sohbetten düşürüyordu. Artık kapatmıyor, bir kez soruyor.",
+   "Discord'un güncelleyicisi de tünelden geçiyor; \"güncelleniyor\" ekranında takılı kalma azaldı.",
+   "Simgeye ikinci kez tıklamak hata vermiyor, Discord'u öne getiriyor.",
+   "Program açıkken de kaldırılabiliyor."
+  ]
+ }
 ]

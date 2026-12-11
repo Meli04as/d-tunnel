@@ -525,3 +525,13 @@ class Wiring(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpawnedAppIsNotUnattended(unittest.TestCase):
+    def test_spawn_detached_drops_assume_yes(self):
+        import portable_app
+        from unittest import mock
+        with mock.patch.dict(os.environ, {'DT_ASSUME_YES': '1'}), \
+                mock.patch.object(portable_app.subprocess, 'Popen') as popen:
+            portable_app.spawn_detached(['x', '--launch'], 0)
+        self.assertNotIn('DT_ASSUME_YES', popen.call_args.kwargs['env'])

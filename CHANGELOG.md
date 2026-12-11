@@ -3,6 +3,12 @@
 All notable changes. The app shows the same notes in Turkish on its *Neler yeni* page
 ([`src/surum_notlari.json`](src/surum_notlari.json)). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-11
+
+### Fixed
+- An app started by the installer in unattended mode (`--yes`) stayed unattended and silently skipped sending
+  problem reports; it now asks and sends like a normal start.
+
 ## [0.5.0] - 2026-12-11
 
 First public release. The project is renamed from "Discord Tunnel" to **D-Tunnel**.
@@ -39,4 +45,5 @@ First public release. The project is renamed from "Discord Tunnel" to **D-Tunnel
 - Discord's own updater also goes through the tunnel.
 - A second click on the icon brings Discord to the front instead of showing an error.
 
+[0.5.1]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.0

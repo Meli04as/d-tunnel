@@ -36,7 +36,7 @@ import tray as tray_module
 import updater
 from tray import Tray
 
-VERSION = '0.5.0'
+VERSION = '0.5.1'
 clock = time.monotonic
 PRESETS = [('-s', '2', '--tlsrec', '1+s'),
            ('--split', '1', '--disorder', '3+s', '--mod-http=h,d', '--auto=torst', '--tlsrec', '1+s')]
@@ -528,11 +528,14 @@ def copy_mac_bundle(source_app, app, owns_marker, backup_dir=None):
 
 def spawn_detached(args, flags):
     """Windows: the PyInstaller onefile bootloader keeps us in a job object that is killed when we
-    exit, taking every child with it (0.3.1 bug: the uninstall cleanup never ran). Break away."""
+    exit, taking every child with it (0.3.1 bug: the uninstall cleanup never ran). Break away.
+    The child never inherits the installer's "--yes" mode: an app started by `setup --yes` must still ask
+    before it sends a problem report (0.5.0 bug)."""
+    env = {k: v for k, v in os.environ.items() if k != 'DT_ASSUME_YES'}
     try:
-        return subprocess.Popen(args, creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
+        return subprocess.Popen(args, creationflags=flags | 0x01000000, env=env)  # CREATE_BREAKAWAY_FROM_JOB
     except OSError:
-        return subprocess.Popen(args, creationflags=flags)
+        return subprocess.Popen(args, creationflags=flags, env=env)
 
 
 def _ps_quote(value):
