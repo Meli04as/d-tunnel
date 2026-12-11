@@ -316,6 +316,15 @@ class ClearDownloads(unittest.TestCase):
             self.assertEqual(updater.clear_downloads(Path(tmp) / 'yok'), 0)
 
 
+class ReadmeDownloadLinks(unittest.TestCase):
+    def test_download_buttons_point_at_this_version(self):
+        readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text(encoding='utf-8')
+        v = app.VERSION
+        for name in ('DTunnel-Setup-' + v + '.exe', 'DTunnel-Mac-' + v + '.dmg'):
+            self.assertIn('/releases/download/v' + v + '/' + name, readme)
+        self.assertIn('Version ' + v + ' ', readme)
+
+
 if __name__ == '__main__':
     unittest.main()
 
