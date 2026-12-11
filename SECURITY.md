@@ -20,3 +20,10 @@ other than Discord's through the tunnel, or leak personal data in the problem re
 - The app installs an update only if the seal matches, the version is newer than the installed one, and the
   downloaded file's size and SHA-256 equal the sealed values.
 - Releases are published as immutable GitHub releases: files cannot be changed after publication.
+- Each release lists the SHA-256 of every file (`SHA256SUMS.txt`).
+
+## Error reports
+
+Optional error reports go to a Sentry project in the EU region. The client address (DSN) in
+`src/report_config.py` can only submit events; it cannot read anything. What is sent and what is removed
+before sending is described in the README (*Error reports and privacy*).

@@ -1,5 +1,9 @@
 # D-Tunnel
 
+[![Latest release](https://img.shields.io/github/v/release/Meli04as/d-tunnel?label=release)](../../releases/latest)
+[![Platforms](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20macOS-blue)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Discord, on networks that block it.** A small tray app for Windows and macOS that opens the official Discord
 desktop client through a local anti-censorship tunnel. Only Discord goes through the tunnel; the rest of your
 computer is untouched. There is no server, no account and no telemetry (error reports are
@@ -19,7 +23,17 @@ optional and described [below](#error-reports-and-privacy)).
 - **Never surprises you:** if Discord was opened without the tunnel, it asks once. It never closes Discord on its own.
 - **In-app updates:** a notice when a new version is out, release notes in the *What's new* page, one click to
   install. Every update is checked against the project's seal before it runs.
-- **Problem report:** one menu item writes a zip with redacted logs (no names, tokens, emails or chats).
+- **Problem report:** one menu item sends a redacted report to the maintainer (and keeps a copy on your desktop);
+  automatic error reports only if you allow them. Details in [Error reports and privacy](#error-reports-and-privacy).
+- **Clean uninstall:** removes itself and restores Discord's own autostart; Discord and your account are untouched.
+
+## Screenshots
+
+| Tray menu | Updates | What's new |
+| --- | --- | --- |
+| <img src="docs/images/tray-menu-windows.png" width="260" alt="D-Tunnel tray menu"> | <img src="docs/images/updates-menu.png" width="300" alt="Updates submenu"> | <img src="docs/images/whats-new.png" width="300" alt="What's new page"> |
+
+The interface is in Turkish.
 
 ## How it works
 
@@ -36,6 +50,25 @@ optional and described [below](#error-reports-and-privacy)).
 | Download `DTunnel-Setup-<version>.exe` and run it. Windows SmartScreen may warn because the app is not code-signed: *More info → Run anyway*. | Download `DTunnel-Mac-<version>.dmg`, open it and drag **D-Tunnel** to Applications. The first time, right-click the app and choose *Open*. |
 
 The official Discord app must be installed first. Afterwards always start Discord from the **D-Tunnel** icon.
+
+**Updating from 0.4.x ("Discord Tunnel"):** install the new version over the old one. Settings, shortcuts and
+autostart move to the new name automatically; nothing is deleted.
+
+**Uninstall:** Windows *Settings → Apps → Installed apps → D-Tunnel → Uninstall*, or *Kaldır…* in the tray menu.
+macOS: *Kaldır…* in the menu bar menu, then move D-Tunnel from Applications to the Bin.
+
+## FAQ
+
+- **Does it change my DNS, VPN, proxy or firewall settings?** No. Only the Discord process gets a proxy setting;
+  system network settings are never modified.
+- **Is it a VPN?** No. Traffic is not sent to any third-party server; the tunnel runs on your own computer and
+  only changes how Discord's connections look to a filtering network.
+- **Why does Windows/macOS warn when I open it?** The app is not code-signed with a paid certificate. Verify the
+  SHA-256 below if you want to be sure the file is the released one.
+- **Discord opened without the tunnel.** Discord sometimes restarts itself after an update. D-Tunnel notices and
+  asks once whether to reopen it through the tunnel.
+- **Something is wrong.** Use *Sorun raporu gönder* in the tray menu, or open an
+  [issue](../../issues/new/choose) (please do not post logs with personal data).
 
 ## Verify a download
 
@@ -89,6 +122,14 @@ Hesap istemez; siz izin vermedikçe hiçbir veri göndermez.
   *Neler yeni* sayfası her sürümde neyin eklendiğini ve düzeldiğini gösterir.
 - **Sorun olursa:** Simge menüsünden *Sorun raporu gönder* deyin; rapor geliştiriciye gider, bir kopyası masaüstüne de kaydedilir.
 - **Hata raporları:** Yalnız siz izin verirseniz gider (*Sorun raporu gönder*, *Hata olunca rapor gönder*). İçinde şifre, hesap bilgisi, mesaj ya da kullanıcı adı yoktur; yalnız sürüm, işletim sistemi, hatanın yeri ve kısa açıklaması vardır. Avrupa'daki (AB) sunucuya gider; IP adresi saklanmaz ama yaklaşık konum (şehir) görünür. Menüden istediğiniz zaman kapatabilirsiniz.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) or the *Neler yeni* page in the app.
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
