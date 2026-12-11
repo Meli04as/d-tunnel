@@ -17,6 +17,9 @@ anti-censorship tunnel. Only Discord goes through it; the rest of your computer 
 <a href="https://github.com/Meli04as/d-tunnel/releases/download/v0.5.2/DTunnel-Setup-0.5.2.exe"><img src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
 <a href="https://github.com/Meli04as/d-tunnel/releases/download/v0.5.2/DTunnel-Mac-0.5.2.dmg"><img src="https://img.shields.io/badge/Download-macOS-5865F2?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
 
+<a href="docs/guides/D-Tunnel-Windows-Rehber.pdf"><img src="https://img.shields.io/badge/Guide-Windows%20(PDF)-30363d?style=for-the-badge" alt="Windows guide (PDF)"></a>
+<a href="docs/guides/D-Tunnel-Mac-Rehber.pdf"><img src="https://img.shields.io/badge/Guide-macOS%20(PDF)-30363d?style=for-the-badge" alt="macOS guide (PDF)"></a>
+
 Version 0.5.2 · [All releases](../../releases) · [Türkçe](#türkçe) · [Privacy](docs/privacy.md) · [Security](SECURITY.md)
 
 </div>
@@ -43,10 +46,11 @@ Everything is in the tray icon (menu bar on macOS): start or stop the tunnel, op
 Discord's login checks, updates, problem reports and uninstall.
 
 <p align="center">
-  <img src="docs/images/whats-new.png" width="640" alt="What's new page">
+  <a href="CHANGELOG.md"><img src="docs/images/whats-new.png" width="640" alt="What's new page"></a>
 </p>
 
-The *Neler yeni* (What's new) page lists what changed in each version. The interface is in Turkish.
+The *Neler yeni* (What's new) page lists what changed in each version; click it, or see
+[CHANGELOG.md](CHANGELOG.md) and the [release notes](../../releases) for every detail. The interface is in Turkish.
 
 ## Install
 
@@ -90,6 +94,7 @@ D-Tunnel, resmî Discord uygulamasını bilgisayarınızdaki yerel bir tünelden
 ağlarda çalışmasını sağlar. Yalnız Discord tünelden geçer, bilgisayarın geri kalanına dokunmaz. Hesap istemez;
 siz izin vermedikçe hiçbir veri göndermez.
 
+- **Resimli rehber:** [Windows (PDF)](docs/guides/D-Tunnel-Windows-Rehber.pdf) · [Mac (PDF)](docs/guides/D-Tunnel-Mac-Rehber.pdf)
 - **Kurulum:** Windows'ta `DTunnel-Setup` dosyasını çalıştırın; Mac'te DMG'yi açıp D-Tunnel'ı Uygulamalar'a
   sürükleyin. Önce resmî Discord kurulu olmalı.
 - **Kullanım:** Discord'u her zaman **D-Tunnel** simgesinden açın. Saatin yanındaki (Mac'te menü çubuğundaki)
