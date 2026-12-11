@@ -3,6 +3,13 @@
 All notable changes. The app shows the same notes in Turkish on its *Neler yeni* page
 ([`src/surum_notlari.json`](src/surum_notlari.json)). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-11
+
+### Fixed
+- The installer downloaded by an in-app update is removed once the new version is running
+  (it used to stay in the app's `guncelleme` folder; about 29 MB on macOS).
+- A clearer log line when the app is closed by the installer during an update.
+
 ## [0.5.1] - 2026-12-11
 
 ### Fixed
@@ -45,5 +52,6 @@ First public release. The project is renamed from "Discord Tunnel" to **D-Tunnel
 - Discord's own updater also goes through the tunnel.
 - A second click on the icon brings Discord to the front instead of showing an error.
 
+[0.5.2]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.2
 [0.5.1]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.0

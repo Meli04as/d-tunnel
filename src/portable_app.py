@@ -36,7 +36,7 @@ import tray as tray_module
 import updater
 from tray import Tray
 
-VERSION = '0.5.1'
+VERSION = '0.5.2'
 clock = time.monotonic
 PRESETS = [('-s', '2', '--tlsrec', '1+s'),
            ('--split', '1', '--disorder', '3+s', '--mod-http=h,d', '--auto=torst', '--tlsrec', '1+s')]

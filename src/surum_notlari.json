@@ -1,5 +1,13 @@
 [
  {
+  "surum": "0.5.2",
+  "tarih": "2026-12-11",
+  "yeni": [],
+  "duzeltilen": [
+   "Güncelleme bittikten sonra indirilen kurulum dosyası artık kendiliğinden siliniyor (Mac'te yaklaşık 29 MB yer açılır)."
+  ]
+ },
+ {
   "surum": "0.5.1",
   "tarih": "2026-12-11",
   "yeni": [],
