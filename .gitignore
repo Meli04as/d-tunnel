@@ -1,0 +1,8 @@
+/.venv/
+/.dl/
+/build/
+/dist/
+__pycache__/
+*.spec.bak
+/yayin/
+*.key

@@ -1,0 +1,38 @@
+name: Sorun bildir / Report a problem
+description: D-Tunnel çalışmıyor ya da beklenmedik bir şey yaptı / Something does not work
+labels: [sorun]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Güvenlik açığı ise burada değil, **Security → Report a vulnerability** ile gizli bildirin.
+        For security issues use **Security → Report a vulnerability** instead.
+  - type: input
+    id: version
+    attributes:
+      label: D-Tunnel sürümü / version
+      description: Simge menüsünün en üst satırı / first line of the tray menu
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: İşletim sistemi / OS
+      options: [Windows 11, Windows 10, macOS (Apple Silicon), macOS (Intel)]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: Ne oldu? / What happened?
+      description: Ne yaptınız, ne bekliyordunuz, ne oldu? / Steps, expected, actual
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Sorun raporu / Problem report
+      description: |
+        Simge menüsü → "Sorun raporu oluştur" ile oluşan zip dosyasını buraya sürükleyin. Rapor ad, şifre ve sohbet içermez.
+        Tray menu → "Sorun raporu oluştur", then drag the zip here. It contains no names, passwords or chats.

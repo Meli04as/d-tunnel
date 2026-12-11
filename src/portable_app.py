@@ -1,0 +1,1399 @@
+"""D-Tunnel. Own processes only; no system proxy/DNS/service writes.
+
+Per-user integration (opt-in start at login, uninstall entry, status icon) lives in
+integration.py / tray.py; Discord itself is only closed after the user agrees (or at
+its own autostart) and is always relaunched through its official, signature-checked launcher.
+"""
+import asyncio
+import contextvars
+import json
+import os
+import plistlib
+import shlex
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import tempfile
+import threading
+from pathlib import Path
+
+import bridge
+from bridge import Bridge
+from client_identity import valid_https_destination, verified_discord_connection
+from endpoint_policy import allowed_target
+from tls_trust import bundled_cafile, trusted_context
+from platform_support import (LOOPBACK, WINDOWS, ask, bundled_byedpi, byedpi_path, child_environment,
+                              desktop_dir, discord_proxied, discord_root, discord_running, launch_discord,
+                              listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root)
+from integration import (promote_tray_icon, autostart_enabled, disable_autostart, enable_autostart, register_uninstall,
+                         suppress_discord_autostart, unregister_uninstall)
+from report import build_report, log, redact, setup_logging
+import tray as tray_module
+import updater
+from tray import Tray
+
+VERSION = '0.5.0'
+clock = time.monotonic
+PRESETS = [('-s', '2', '--tlsrec', '1+s'),
+           ('--split', '1', '--disorder', '3+s', '--mod-http=h,d', '--auto=torst', '--tlsrec', '1+s')]
+
+
+class SingleInstance:
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = self.path.open('a+b')
+        self.file.seek(0, 2)
+        if self.file.tell() == 0:
+            self.file.write(b'0')
+            self.file.flush()
+        self.file.seek(0)
+        try:
+            if WINDOWS:
+                import msvcrt
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.file.close()
+            raise RuntimeError('D-Tunnel zaten çalışıyor.') from None
+        return self
+
+    def __exit__(self, *args):
+        if WINDOWS:
+            import msvcrt
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+        self.file.close()
+
+
+class OwnedBridge(Bridge):
+    def __init__(self):
+        super().__init__()
+        self.peer = contextvars.ContextVar('discord_tunnel_client', default=None)
+        self.connected = 0
+        self.external = 0
+        self.rejected = 0
+
+    async def handle(self, reader, writer):
+        token = self.peer.set(writer)
+        try:
+            await super().handle(reader, writer)
+        finally:
+            self.peer.reset(token)
+
+    async def connect(self, host, port):
+        if not allowed_target(host, port):
+            writer, trusted = self.peer.get(), False
+            if writer is not None and valid_https_destination(host, port):
+                try:
+                    trusted = await asyncio.wait_for(asyncio.to_thread(
+                        verified_discord_connection, writer.get_extra_info('peername'),
+                        writer.get_extra_info('sockname')), 3 if not WINDOWS else 1)
+                except (OSError, RuntimeError, asyncio.TimeoutError):
+                    trusted = False
+            if not trusted:
+                self.rejected += 1
+                raise ValueError('Unverified external client')
+            self.external += 1
+        result = await super().connect(host, port)
+        self.connected += 1
+        return result
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def stop_owned(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=3)
+
+
+async def start_owned_upstream(binary, preset):
+    port = free_port()
+    child = subprocess.Popen([str(binary), '-i', '127.0.0.1', '-p', str(port), *preset],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x08000000 if WINDOWS else 0)
+    try:
+        for _ in range(20):
+            if child.poll() is not None:
+                raise RuntimeError('ByeDPI başlatılamadı.')
+            if await asyncio.to_thread(listener_owned, port, child.pid):
+                bridge.UPSTREAM_PORT = port
+                return child, port
+            await asyncio.sleep(.15)
+        raise RuntimeError('Yardımcı bağlantının sahibi doğrulanamadı.')
+    except BaseException:
+        stop_owned(child)
+        raise
+
+
+async def find_working_upstream(binary, first=0):
+    """Try the connection methods (starting with `first`); return (helper, index) or (None, None).
+    On failure the bridge keeps pointing at the helper it used before."""
+    previous = bridge.UPSTREAM_PORT
+    order = [first] + [i for i in range(len(PRESETS)) if i != first]
+    for index in order:
+        upstream, ok = None, False
+        try:
+            upstream, _ = await start_owned_upstream(binary, PRESETS[index])
+            ok = bool(await test_transport())
+            if ok:
+                log.info('transport ok with preset %d', index)
+                return upstream, index
+            log.info('preset %d failed: no answer', index)
+        except Exception as error:  # a captive portal or odd reply must never end the tunnel
+            log.info('preset %d failed: %s', index, type(error).__name__)
+        finally:
+            if not ok:
+                if upstream:
+                    stop_owned(upstream)
+                bridge.UPSTREAM_PORT = previous
+    return None, None
+
+
+async def test_transport():
+    # Read-only public endpoint; no login, account, cookie or user data.
+    connection = Bridge()
+    writer = None
+    try:
+        async with asyncio.timeout(20):
+            reader, writer = await connection.connect('updates.discord.com', 443)
+            await writer.start_tls(trusted_context(), server_hostname='updates.discord.com')
+            writer.write(b'HEAD / HTTP/1.1\r\nHost: updates.discord.com\r\nConnection: close\r\n\r\n')
+            await writer.drain()
+            return (await reader.readline()).startswith(b'HTTP/')
+    finally:
+        if writer is not None:
+            writer.close()
+        await connection.close()
+
+
+def status_write(folder, state, **fields):
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / 'status.json'
+    temp = folder / 'status.tmp'
+    temp.write_text(json.dumps(dict(version=VERSION, state=state, **fields), indent=2), encoding='utf-8')
+    temp.replace(target)
+
+
+CURRENT = {'port': None, 'loop': None}  # tunnel port/loop while running (for the tunnel browsers)
+SETTINGS_LOCK = threading.Lock()
+REASK = threading.Event()  # icon clicked again: the "Discord without tunnel" question may come back
+UNTUNNELED_QUESTION = ("Discord tünelsiz açıldı (büyük ihtimalle kendini güncelleyip yeniden başlattı). "
+                       "Tünelsiz Discord bağlanamayabilir.\n\n"
+                       "Discord'u tünelle yeniden açayım mı?\n\n"
+                       "Sesli görüşmedeysen birkaç saniye kesilir. İstersen 'Hayır' de; sonra D-Tunnel "
+                       "simgesine yeniden basınca tekrar sorarım.")
+
+
+def ask_in_background(message):
+    """Ask without pausing the tunnel loop; the answer appears as box['yes']."""
+    box = {}
+
+    def run_question():
+        box['yes'] = bool(_quiet(ask, message))
+    threading.Thread(target=run_question, daemon=True).start()
+    return box
+
+
+REQUEST_KINDS = ('kapat', 'ac')  # 'kapat' (uninstall) wins over 'ac' (icon clicked again)
+
+
+def send_request(folder, what):
+    """One file per kind, created by rename: never half-written, never overwritten by another kind."""
+    folder.mkdir(parents=True, exist_ok=True)
+    temp = folder / ('istek-' + what + '.' + str(os.getpid()) + '.tmp')
+    temp.write_text(what, encoding='utf-8')
+    os.replace(temp, folder / ('istek-' + what + '.txt'))
+
+
+def take_request(folder, since=None):
+    """Claim a waiting request (rename first, so it is handled once). Requests older than `since` are dropped."""
+    for kind in REQUEST_KINDS:
+        path = folder / ('istek-' + kind + '.txt')
+        claimed = folder / ('istek-' + kind + '.alindi')
+        try:
+            os.replace(path, claimed)
+        except OSError:
+            continue
+        try:
+            stale = since is not None and claimed.stat().st_mtime < since
+            claimed.unlink()
+        except OSError:
+            stale = False
+        if not stale:
+            return kind
+    return None
+
+
+def app_running(folder):
+    try:
+        with SingleInstance(folder / 'app.lock'):
+            return False
+    except RuntimeError:
+        return True
+
+
+def wait_until(check, seconds):
+    end = clock() + seconds
+    while clock() < end:
+        if check():
+            return True
+        time.sleep(1)
+    return check()
+
+
+def stop_other_copies(folder):
+    """Windows, uninstall fallback for an older copy that ignores requests: end only our own exe."""
+    target = str(folder / 'DiscordTunnel.exe').lower()
+    mine = {os.getpid(), os.getppid()}
+    rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='DiscordTunnel.exe'\" | "
+                      'Select-Object ExecutablePath,ProcessId) | ConvertTo-Json -Compress') or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    for row in rows:
+        pid = int(row.get('ProcessId') or 0)
+        if (row.get('ExecutablePath') or '').lower() == target and pid and pid not in mine:
+            log.info('uninstall: ending an older running copy')
+            subprocess.run(['taskkill.exe', '/PID', str(pid), '/T', '/F'], capture_output=True,
+                           timeout=10, creationflags=0x08000000)
+GENERAL = {'server': None, 'bridge': None}  # optional all-sites listener for the general tunnel browser
+
+
+class GeneralBridge(Bridge):
+    """All public web sites (ports 80/443 only) for the general tunnel browser. Local and private
+    addresses stay blocked by the resolver; Discord's own listener keeps its narrow policy."""
+    async def connect(self, host, port):
+        if port not in (80, 443):
+            raise ValueError('Only web ports')
+        return await super().connect(host, port)
+
+
+async def start_general():
+    if GENERAL['server'] is None:
+        bridge_ = GeneralBridge()
+        GENERAL['server'] = await asyncio.start_server(bridge_.handle, LOOPBACK, 0, limit=16384)
+        GENERAL['bridge'] = bridge_
+        log.info('general browser tunnel on')
+    return GENERAL['server'].sockets[0].getsockname()[1]
+
+
+async def stop_general():
+    server, bridge_ = GENERAL['server'], GENERAL['bridge']
+    GENERAL['server'] = GENERAL['bridge'] = None
+    for step in ((server.close(), server.wait_closed()) if server else ()) + ((bridge_.close(),) if bridge_ else ()):
+        if asyncio.iscoroutine(step):
+            try:
+                await asyncio.wait_for(step, 3)
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+    if server or bridge_:
+        log.info('general browser tunnel off')
+
+
+async def supervise(autostart=False, ui=None, stop=None):
+    folder, root, binary = state_root(), discord_root(), byedpi_path()
+    note = ui.set if ui is not None else (lambda *_: None)
+    with SingleInstance(folder / 'runtime.lock'):
+        if await asyncio.to_thread(discord_running, root):
+            # Autostart: Discord just started without the tunnel; switch it over silently.
+            if not autostart and not await asyncio.to_thread(
+                    ask, "Discord şu an tünelsiz açık.\n\nDiscord'u kapatıp tünelle yeniden açayım mı? "
+                    "(Açık sesli görüşme varsa birkaç saniye kesilir.)"):
+                raise RuntimeError('Discord açık bırakıldı; tünel başlatılmadı.')
+            log.info('existing Discord closing for tunnel restart (autostart=%s)', autostart)
+            distribution = await asyncio.to_thread(running_distribution, root)
+            note('starting', 'Discord yeniden başlatılıyor…')
+            if not await asyncio.to_thread(quit_discord, root):
+                raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
+        else:
+            distribution = None
+        upstream = None
+        proxy = OwnedBridge()
+        server = None
+        try:
+            note('starting', 'Bağlantı yöntemi deneniyor…')
+            upstream, method = await find_working_upstream(binary)
+            if upstream is None:
+                raise RuntimeError('Bu ağda tünel bağlantısı kurulamadı. Sistem ağ ayarları değiştirilmedi. '
+                                   'Sorun raporu için D-Tunnel\'i yeniden açıp tepsi menüsünü kullanın.')
+            server = await asyncio.start_server(proxy.handle, LOOPBACK, 0, limit=16384)
+            port = server.sockets[0].getsockname()[1]
+            CURRENT['port'] = port
+            CURRENT['loop'] = asyncio.get_running_loop()
+            await asyncio.to_thread(launch_discord, root, port, distribution)
+            log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
+            note('running', 'Açık — Discord tünelle çalışıyor')
+            start, absent, seen, unknown, last = clock(), None, False, None, 0
+            checked, direct = 0, 0
+            # Discord found without the tunnel (e.g. it restarted itself for an update): never close it
+            # on our own (0.4.5 did, which dropped friends from voice in a loop). Ask once; "Hayır" is final
+            # until the user clicks the D-Tunnel icon again.
+            question, declined, asked_at, warned = None, False, -1e9, False
+            # Self-repair (0.4.7): a helper killed by antivirus/crash is restarted, and a tunnel that stops
+            # working (new Wi-Fi, provider change) gets the other connection methods. Discord's proxy port
+            # stays the same, so Discord itself is never touched.
+            helper_restarts, health_at, health_failed = [], start, 0
+            REASK.clear()
+            while True:
+                now = clock()
+                if stop is not None and stop.is_set():
+                    keep = getattr(stop, 'keep_discord', False)
+                    log.info('user stopped the tunnel (keep Discord open: %s)', keep)
+                    note('starting', 'Kapanıyor…')
+                    if not keep:
+                        await asyncio.to_thread(quit_discord, root)
+                    break
+                if upstream.poll() is not None:
+                    helper_restarts = [t for t in helper_restarts if now - t < 600]
+                    log.info('tunnel helper exited (code %s); restarting it', upstream.poll())
+                    replacement = None
+                    if len(helper_restarts) < 3:
+                        helper_restarts.append(now)
+                        replacement, found = await find_working_upstream(binary, method)
+                    if replacement is None:
+                        raise RuntimeError('Tünel yardımcısı durdu ve yeniden başlatılamadı. Bir virüs programı '
+                                           'onu engelliyor olabilir. D-Tunnel simgesini yeniden açın; '
+                                           'olmazsa Sorun raporu gönderin.')
+                    upstream, method = replacement, found
+                    continue
+                if now - health_at >= 300:
+                    # Same read-only check as at start (at most ~20 s while the network is bad).
+                    try:
+                        ok = bool(await test_transport())
+                    except Exception:  # e.g. a Wi-Fi login page answering instead of Discord
+                        ok = False
+                    health_at = now
+                    if ok and health_failed and not warned:
+                        note('running', 'Açık — Discord tünelle çalışıyor')
+                    health_failed = 0 if ok else health_failed + 1
+                    if health_failed >= 2:
+                        log.info('tunnel check failed twice; trying the connection methods again')
+                        replacement, found = await find_working_upstream(binary, method)
+                        if replacement is not None:
+                            old, upstream, method, health_failed = upstream, replacement, found, 0
+                            _quiet(stop_owned, old)
+                            note('running', 'Açık — Discord tünelle çalışıyor')
+                        else:
+                            note('error', 'Tünel şu an bağlanamıyor (internet kesik olabilir)')
+                            health_failed = 1  # check again in 5 minutes
+                try:
+                    alive = await asyncio.to_thread(discord_running, root)
+                    unknown = None
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    unknown = unknown or now
+                    if now - unknown > 60:
+                        raise RuntimeError('Discord durumu uzun süre okunamadı; yalnız kendi tüneli kapanıyor.')
+                    await asyncio.sleep(2)
+                    continue
+                if alive:
+                    if not seen:
+                        _quiet(suppress_discord_autostart)
+                    seen, absent = True, None
+                    if REASK.is_set() and question is None:
+                        REASK.clear()
+                        declined, asked_at = False, -1e9
+                    if now - checked >= 6:
+                        checked = now
+                        proxied = await asyncio.to_thread(_proxied_or_none, root, port)
+                        direct = direct + 1 if proxied is False else 0
+                        if proxied and warned:
+                            warned = False
+                            note('running', 'Açık — Discord tünelle çalışıyor')
+                        if direct >= 2 and not warned:
+                            warned = True
+                            log.info('Discord running without tunnel')
+                            note('error', 'Discord tünelsiz açık')
+                        if direct >= 2 and question is None and not declined and now - asked_at >= 600:
+                            asked_at = now
+                            question = ask_in_background(UNTUNNELED_QUESTION)
+                    if question is not None and 'yes' in question:
+                        yes, question = question['yes'], None
+                        if not yes:
+                            declined = True
+                            log.info('user kept Discord without tunnel')
+                        elif await asyncio.to_thread(_proxied_or_none, root, port) is False:
+                            distribution = await asyncio.to_thread(running_distribution, root)
+                            log.info('user agreed; restarting Discord through tunnel%s',
+                                     ' (2.0)' if distribution else '')
+                            note('starting', 'Discord tünelle yeniden açılıyor…')
+                            if not await asyncio.to_thread(quit_discord, root):
+                                raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp "
+                                                   "D-Tunnel simgesinden yeniden açın.")
+                            await asyncio.to_thread(launch_discord, root, port, distribution)
+                            note('running', 'Açık — Discord tünelle çalışıyor')
+                            start, seen, direct, warned = clock(), False, 0, False
+                elif not seen and now - start >= 90:
+                    raise RuntimeError('Discord açılamadı; yalnız kendi tüneli kapanıyor.')
+                elif seen:
+                    absent = absent or now
+                    if now - absent >= 20:
+                        log.info('Discord closed; tunnel stopping')
+                        break
+                if now - last >= 10:
+                    status_write(folder, 'running', proxy_port=port, elapsed=round(now-start),
+                                 connections=proxy.connected, external=proxy.external, rejected=proxy.rejected)
+                    last = now
+                await asyncio.sleep(2)
+        finally:
+            _quiet(suppress_discord_autostart)
+            try:
+                try:
+                    if server:
+                        server.close()
+                        try:
+                            await asyncio.wait_for(server.wait_closed(), 3)
+                        except (asyncio.TimeoutError, TimeoutError):
+                            pass  # Discord may still hold connections; they are closed below
+                finally:
+                    CURRENT['port'] = CURRENT['loop'] = None
+                    await stop_general()
+                    try:
+                        await asyncio.wait_for(proxy.close(), 3)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        pass
+            finally:
+                try:
+                    if upstream:
+                        stop_owned(upstream)
+                finally:
+                    status_write(folder, 'closed')
+
+
+def _quiet(action, *args):
+    try:
+        return action(*args)
+    except Exception as error:  # integration helpers must never break the tunnel
+        log.info('%s skipped: %s', getattr(action, '__name__', 'action'), type(error).__name__)
+
+
+def _proxied_or_none(root, port):
+    try:
+        return discord_proxied(root, port)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def copy_mac_bundle(source_app, app, owns_marker, backup_dir=None):
+    """Stage in a newly created directory; preserve previous and unrelated data."""
+    if app.is_symlink():
+        raise RuntimeError('Hedef uygulama bağlantı dosyası; korunuyor.')
+    if app.exists() and (not owns_marker or not any(
+            (app/'Contents/MacOS'/name).is_file()
+            for name in ('DiscordTunnelPilot', 'DiscordTunnel'))):
+        raise RuntimeError('Aynı adlı uygulama bu ürüne ait değil; korunuyor.')
+    app.parent.mkdir(parents=True, exist_ok=True)
+    container = Path(tempfile.mkdtemp(prefix='.DiscordTunnel-install-', dir=app.parent))
+    staging = container/'DiscordTunnel.app'
+    previous = None
+    try:
+        shutil.copytree(source_app, staging, symlinks=True)
+        if app.exists():
+            # Keep the old version, but outside Applications so it never shows up as a
+            # second "D-Tunnel" in Launchpad/Spotlight (.noindex is skipped).
+            parent = Path(backup_dir) if backup_dir else app.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            previous = parent / (app.name + '.previous-' + container.name)
+            if previous.exists() or previous.is_symlink():
+                raise RuntimeError('Yedek hedefi dolu; dosyalar korunuyor.')
+            app.rename(previous)
+        try:
+            staging.rename(app)
+        except BaseException:
+            if previous is not None and not app.exists() and not app.is_symlink():
+                previous.rename(app)
+            raise
+    finally:
+        try:
+            container.rmdir()  # Only our freshly created, empty directory.
+        except OSError:
+            pass  # Preserve staged data if copy or replacement failed.
+
+
+def spawn_detached(args, flags):
+    """Windows: the PyInstaller onefile bootloader keeps us in a job object that is killed when we
+    exit, taking every child with it (0.3.1 bug: the uninstall cleanup never ran). Break away."""
+    try:
+        return subprocess.Popen(args, creationflags=flags | 0x01000000)  # CREATE_BREAKAWAY_FROM_JOB
+    except OSError:
+        return subprocess.Popen(args, creationflags=flags)
+
+
+def _ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def shortcut_paths():
+    if not WINDOWS:
+        return []
+    found = powershell("@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))"
+                       ' | ConvertTo-Json -Compress')
+    return [Path(folder) / 'D-Tunnel.lnk' for folder in found]
+
+
+def old_shortcut_paths():
+    return [path.with_name(name) for path in shortcut_paths() for name in ('Discord Tunnel.lnk', 'Discord Tünel.lnk')]
+
+
+def make_shortcut(path, target, icon):
+    """Create or refresh our shortcut; a same-named shortcut of another program is preserved."""
+    script = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut(' + _ps_quote(path) + ');'
+              'if($s.TargetPath -and (($s.TargetPath -ne ' + _ps_quote(target) + ") -or "
+              "($s.Arguments -ne '--launch'))){throw 'Foreign shortcut preserved'};"
+              '$s.TargetPath=' + _ps_quote(target) + ";$s.Arguments='--launch';"
+              '$s.IconLocation=' + _ps_quote(icon) + ";$s.Description='D-Tunnel';"
+              '$s.Save();@{ok=$true}|ConvertTo-Json -Compress')
+    try:
+        powershell(script)
+    except RuntimeError:
+        raise RuntimeError('Aynı adlı başka bir kısayol var; korunuyor: ' + str(path)) from None
+
+
+def remove_shortcut(path, target):
+    if not Path(path).exists():
+        return
+    script = ('$s=(New-Object -ComObject WScript.Shell).CreateShortcut(' + _ps_quote(path) + ');'
+              'if($s.TargetPath -eq ' + _ps_quote(target) + '){Remove-Item -LiteralPath ' +
+              _ps_quote(path) + '};@{ok=$true}|ConvertTo-Json -Compress')
+    _quiet(powershell, script)
+
+
+def read_marker(folder):
+    marker = folder / 'installation.json'
+    if not marker.exists():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding='utf-8'))
+        if data.get('product') != 'DiscordTunnelPilot':
+            raise ValueError('Foreign product')
+        return data
+    except (ValueError, OSError):
+        raise RuntimeError('Hedef klasör bu ürüne ait değil; dosyalar korundu.') from None
+
+
+def tunnel_running(folder):
+    try:
+        with SingleInstance(folder / 'runtime.lock'):
+            return False
+    except RuntimeError:
+        return True
+
+
+def write_marker(marker, app=None):
+    data = {'product': 'DiscordTunnelPilot', 'version': VERSION, 'platform': sys.platform}
+    if app is not None:
+        data['app'] = str(app)
+    marker.write_text(json.dumps(data), encoding='utf-8')
+
+
+APP_NAME = 'D-Tunnel.app'
+OLD_APP_NAMES = ('Discord Tunnel.app', 'Discord Tünel.app')  # names before 0.5.0
+
+
+def same_path(a, b):
+    """macOS may hand us "Tünel" decomposed (NFD) when opened from Finder/`open`,
+    while our own strings are NFC. Compare normalized, resolved paths."""
+    import unicodedata
+    try:
+        norm = lambda p: unicodedata.normalize('NFC', str(Path(p).resolve()))
+        return norm(a) == norm(b)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def mac_app_dirs():
+    return [Path('/Applications'), Path.home() / 'Applications']
+
+
+def current_bundle():
+    return next((p for p in Path(sys.executable).resolve().parents if p.suffix == '.app'), None)
+
+
+def in_applications(bundle):
+    try:
+        return bundle is not None and any(same_path(bundle.parent, d) for d in mac_app_dirs())
+    except OSError:
+        return False
+
+
+def is_our_bundle(path):
+    return (path.is_dir() and not path.is_symlink() and
+            any((path / 'Contents/MacOS' / name).is_file() for name in ('DiscordTunnelPilot', 'DiscordTunnel')))
+
+
+def retire_other_copies(app, folder):
+    """Dragged to /Applications but an older copy sits in ~/Applications (or the reverse):
+    keep only one visible app; the other goes to the hidden backup folder (not deleted)."""
+    import datetime
+    for directory in mac_app_dirs():
+        for name in (APP_NAME,) + OLD_APP_NAMES:
+            other = directory / name
+            try:
+                if same_path(other, app) or not is_our_bundle(other):
+                    continue
+            except OSError:
+                continue
+            backup = folder / 'onceki-surumler.noindex'
+            backup.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+            _quiet(other.rename, backup / (name + '.previous-' + stamp))
+
+
+def installed_app(folder):
+    data = _quiet(read_marker, folder) or {}
+    if data.get('app'):
+        return Path(data['app'])
+    return Path.home() / 'Applications' / APP_NAME
+
+
+def autostart_target():
+    if WINDOWS:
+        target = state_root() / 'DiscordTunnel.exe'
+    else:
+        target = installed_app(state_root()) / 'Contents/MacOS' / Path(sys.executable).name
+    if not target.is_file():
+        raise RuntimeError('Önce D-Tunnel kurulumunu tamamlayın.')
+    return target
+
+
+def replace_file(source, target, attempts=10):
+    """Copy next to the target, then swap in one step: a failed or slow unlock never leaves a
+    half-written program behind (antivirus or the closing process may hold the file a while)."""
+    staged = target.with_name(target.name + '.new')
+    shutil.copy2(source, staged)
+    for attempt in range(attempts):
+        try:
+            os.replace(staged, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                _quiet(staged.unlink)
+                raise RuntimeError('Eski program dosyası hâlâ kullanımda; güncelleme yapılmadı. '
+                                   'Bilgisayarı yeniden başlatıp tekrar deneyin.') from None
+            time.sleep(1.5)
+
+
+def prune_backups(folder, keep=2):
+    """Mac: each update keeps the previous app in onceki-surumler.noindex; keep only the newest few."""
+    backup = folder / 'onceki-surumler.noindex'
+    if not backup.is_dir():
+        return
+    entries = sorted((p for p in backup.iterdir() if '.previous-' in p.name and not p.is_symlink()),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in entries[keep:]:
+        _quiet(shutil.rmtree, old)
+
+
+def close_running_app(folder, why):
+    """Ask the running copy (tray app and tunnel) to close, as uninstall does; force it on Windows."""
+    log.info('%s: asking the running app to close', why)
+    _quiet(send_request, folder, 'kapat')
+    idle = lambda: not tunnel_running(folder) and not app_running(folder)
+    if not wait_until(idle, 30):
+        if WINDOWS:
+            _quiet(stop_other_copies, folder)
+        if not wait_until(idle, 15):
+            return False
+    time.sleep(2)  # the exe/bundle is unlocked a moment after the process ends
+    return True
+
+
+def install(update=False, dmg_mount=None):
+    """First install, or with update=True the silent in-app update: same steps, no questions;
+    the old copy is closed first and Discord is opened through the tunnel again if it was."""
+    root, folder = discord_root(), state_root()
+    if not root.exists():
+        if ask('Bu bilgisayarda Discord bulunamadı.\n\nÖnce resmî Discord uygulaması gerekli. '
+               'İndirme sayfasını açayım mı?'):
+            open_url('https://discord.com/download')
+        raise RuntimeError("Discord'u kurduktan sonra bu kurulum dosyasını yeniden çalıştırın.")
+    byedpi_path()  # All preconditions before writing installation files.
+    marker = folder / 'installation.json'
+    old = read_marker(folder)
+    owned = old is not None
+    was_running = was_autostart = False
+    if update:
+        if not owned:
+            raise RuntimeError('Güncellenecek D-Tunnel kurulumu bulunamadı.')
+        installed = old.get('version')
+        if installed and _quiet(updater.is_newer, VERSION, installed) is not True:
+            raise RuntimeError('Bu güncelleme kurulu sürümden (' + str(installed) + ') yeni değil; kurulmadı.')
+        was_running = tunnel_running(folder)
+        was_app = was_running or app_running(folder)
+        was_autostart = bool(_quiet(autostart_enabled))
+        if was_app and not close_running_app(folder, 'update'):
+            raise RuntimeError('Eski D-Tunnel kapanmadı; güncelleme yapılmadı. Bilgisayarı yeniden başlatıp '
+                               'D-Tunnel menüsünden Güncellemeler > Güncellemeyi kur deyin.')
+    if folder.exists() and not tunnel_running(folder) and app_running(folder):
+        # Idle tray app (tunnel stopped) still holds its exe: ask it to close before copying the new one.
+        _quiet(send_request, folder, 'kapat')
+        wait_until(lambda: not app_running(folder), 15)
+        time.sleep(2)
+    if folder.exists() and tunnel_running(folder):
+        # 0.4.x users install 0.5.0 by hand while the old copy runs: offer to close it instead of failing.
+        if not (owned and ask('Eski D-Tunnel şu an açık.\n\nKapatıp yeni sürümü kurayım mı? Discord birkaç '
+                              'saniyeliğine kapanır; kurulumdan sonra tünelle yeniden açabilirsiniz.')
+                and close_running_app(folder, 'install')):
+            raise RuntimeError("D-Tunnel şu an çalışıyor. Discord'u kapatın, 20 saniye bekleyip "
+                               'kurulumu yeniden çalıştırın.')
+    folder.mkdir(parents=True, exist_ok=True)
+    if WINDOWS:
+        if not getattr(sys, 'frozen', False):
+            raise RuntimeError('Windows için derlenmiş kurulum dosyasını kullanın.')
+        target = folder / 'DiscordTunnel.exe'
+        if target.exists() and not owned:
+            raise RuntimeError('Hedefte başka dosya var; üzerine yazılmadı.')
+        if Path(sys.executable).resolve() != target.resolve():
+            replace_file(Path(sys.executable), target)
+        write_marker(marker)
+        for path in shortcut_paths():
+            make_shortcut(path, target, target)
+        for path in _quiet(old_shortcut_paths) or []:
+            remove_shortcut(path, target)
+        register_uninstall(target, VERSION, target.stat().st_size // 1024)
+        start_target = target
+    else:
+        if not getattr(sys, 'frozen', False):
+            raise RuntimeError('Mac için derlenmiş uygulamayı kullanın.')
+        source_app = current_bundle()
+        if source_app is None:
+            raise RuntimeError('Mac uygulama paketi bulunamadı.')
+        if in_applications(source_app):
+            app = source_app  # dragged into Applications: install in place, no copy
+        else:
+            # Opened straight from the DMG/ZIP (or an update image): copy into Applications ourselves,
+            # next to the copy that is already installed when there is one.
+            system = Path('/Applications') / APP_NAME
+            use_system = os.access('/Applications', os.W_OK) and (not system.exists() or is_our_bundle(system))
+            app = system if use_system else Path.home() / 'Applications' / APP_NAME
+            previous = Path(old['app']) if old and old.get('app') else None
+            if previous is not None and any(same_path(previous.parent, d) for d in mac_app_dirs()) \
+                    and os.access(previous.parent, os.W_OK):
+                beside = previous.parent / APP_NAME
+                if not beside.exists() or is_our_bundle(beside):
+                    app = beside
+            if app.exists() and not (owned or is_our_bundle(app)):
+                raise RuntimeError('Aynı adlı uygulama var; üzerine yazılmadı.')
+            app.parent.mkdir(parents=True, exist_ok=True)
+            copy_mac_bundle(source_app, app, True, folder / 'onceki-surumler.noindex')
+        if owned or is_our_bundle(app):
+            retire_other_copies(app, folder)
+        write_marker(marker, app)
+        start_target = app / 'Contents/MacOS' / Path(sys.executable).name
+    log.info('installed %s%s', VERSION, ' (update)' if update else '')
+    if update:
+        if was_autostart:
+            _quiet(enable_autostart, start_target)  # the Mac app may have a new name/place now
+        if dmg_mount and not WINDOWS:
+            _quiet(updater.detach_later, dmg_mount, os.getpid())
+        if not WINDOWS:
+            _quiet(prune_backups, folder)
+        if was_running:
+            if WINDOWS:
+                spawn_detached([str(start_target), '--launch'], 0x00000008 | 0x00000200)
+            else:
+                subprocess.Popen(['/usr/bin/open', '-n', str(Path(start_target).parents[2]), '--args', '--launch'])
+        else:
+            show('D-Tunnel ' + VERSION + ' sürümüne güncellendi.' +
+                 (" Discord'u yine D-Tunnel simgesinden açın." if was_app else ''))
+        return
+    if ask('Kurulum tamam.\n\nBilgisayar açılınca Discord kendiliğinden tünelle başlasın mı? (Önerilir)\n\n'
+           "Evet derseniz Discord'un kendi otomatik açılması bu ayarla değiştirilir; "
+           'kaldırınca eski haline döner.'):
+        enable_autostart(start_target)
+    else:
+        _quiet(disable_autostart)
+    where = ('Masaüstündeki ve Başlat menüsündeki' if WINDOWS else 'Uygulamalar klasörünüzdeki')
+    if ask("Discord'u şimdi tünelle açayım mı?\n\nBundan sonra Discord'u her zaman " + where +
+           ' "D-Tunnel" simgesinden açın.'):
+        if WINDOWS:
+            spawn_detached([str(start_target), '--launch'], 0x00000008 | 0x00000200)
+        else:
+            subprocess.Popen(['/usr/bin/open', '-n', str(Path(start_target).parents[2]), '--args', '--launch'])
+
+
+def uninstall(from_tray=False):
+    """Remove only our own files, shortcuts and entries. Discord itself is not touched."""
+    folder = state_root()
+    data = read_marker(folder)
+    busy = not from_tray and folder.exists() and (tunnel_running(folder) or app_running(folder))
+    if not ask('D-Tunnel kaldırılsın mı?\n\nDiscord uygulamasına ve hesabınıza dokunulmaz. '
+               + ('Discord kapatılacak; sonra normal Discord simgesinden açabilirsiniz.'
+                  if from_tray or busy else '')):
+        return False
+    if busy:
+        # Before 0.4.6 this refused ("önce Discord'u kapatın") and friends could not uninstall.
+        log.info('uninstall: asking the running app to close')
+        _quiet(send_request, folder, 'kapat')
+        idle = lambda: not tunnel_running(folder) and not app_running(folder)
+        if not wait_until(idle, 30):
+            if WINDOWS:
+                _quiet(stop_other_copies, folder)
+            if not wait_until(idle, 15):
+                raise RuntimeError('D-Tunnel kapanmadı. Bilgisayarı yeniden başlatıp tekrar kaldırmayı deneyin.')
+    _quiet(disable_autostart)
+    if WINDOWS:
+        target = folder / 'DiscordTunnel.exe'
+        for path in (_quiet(shortcut_paths) or []) + (_quiet(old_shortcut_paths) or []):
+            remove_shortcut(path, target)
+        _quiet(unregister_uninstall)
+        names = ['DiscordTunnel.exe', 'installation.json', 'status.json', 'status.tmp', 'tunnel.log',
+                 'tunnel.log.1', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'istek-ac.alindi',
+                 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp', 'neler-yeni.html', 'DiscordTunnel.exe.new']
+        # Runs after this process exits (files are unlocked then). Only named files; the folder
+        # is removed only if empty, so a kept autostart backup survives.
+        script = ('try{Wait-Process -Id ' + str(os.getpid()) + ' -Timeout 300 -ErrorAction Stop}catch{};'
+                  'Start-Sleep -Seconds 1;$f=' + _ps_quote(folder) + ';foreach($n in @(' +
+                  ','.join(_ps_quote(n) for n in names) + ')){for($i=0;$i -lt 10;$i++){'
+                  '$p=Join-Path $f $n;if(-not(Test-Path -LiteralPath $p)){break};'
+                  'try{Remove-Item -LiteralPath $p -Force -ErrorAction Stop;break}catch{Start-Sleep 1}}};'
+                  # Update downloads: only our installer files, one by one; the folder only if then empty.
+                  '$u=Join-Path $f \'guncelleme\';if(Test-Path -LiteralPath $u){'
+                  'Get-ChildItem -LiteralPath $u -File -Filter \'DTunnel-*\' | Remove-Item -Force;'
+                  'if(-not(Get-ChildItem -LiteralPath $u -Force)){Remove-Item -LiteralPath $u -Force}};'
+                  'if(-not(Get-ChildItem -LiteralPath $f -Force)){Remove-Item -LiteralPath $f -Force}')
+        spawn_detached(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+                        '-Command', script], 0x08000000)  # no DETACHED_PROCESS: PowerShell needs a (hidden) console
+    else:
+        app = Path(data['app']) if data and data.get('app') else Path.home() / 'Applications' / APP_NAME
+        if data is not None and app.exists() and not app.is_symlink():
+            _quiet(_trash, app)
+        for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
+                     'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'ayarlar.json',
+                     'ayarlar.tmp', 'neler-yeni.html'):
+            try:
+                (folder / name).unlink()
+            except OSError:
+                pass
+        updates = folder / 'guncelleme'
+        if updates.is_dir():
+            if (updates / 'mnt').is_dir():
+                _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
+                       capture_output=True, timeout=60)
+            _quiet(shutil.rmtree, updates)
+    show('D-Tunnel kaldırıldı.' + ('' if WINDOWS else ' Uygulama Çöp Sepeti\'ne taşındı.'))
+    return True
+
+
+def _trash(path):
+    from Foundation import NSFileManager, NSURL
+    ok = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+        NSURL.fileURLWithPath_(str(path)), None, None)
+    if not (ok[0] if isinstance(ok, tuple) else ok):
+        raise RuntimeError('Çöp Sepeti\'ne taşınamadı.')
+
+
+def discord_layout(root):
+    """Names only: which Discord pieces are installed (classic 1.0, new 2.0, launchers)."""
+    if not root.exists():
+        return []
+    keep = ('app-', 'phoenix-', 'discord.exe', 'update.exe', 'updater_bootstrap.exe', 'contents')
+    return sorted(item.name for item in root.iterdir() if item.name.lower().startswith(keep))[:20]
+
+
+def discord_update_errors(limit=6):
+    """Last errors of Discord's own updater, with ids and user paths removed (no account data is in there)."""
+    import re
+    if WINDOWS:
+        logs = Path(os.environ.get('APPDATA', '')) / 'discord' / 'logs'
+    else:
+        logs = Path.home() / 'Library' / 'Application Support' / 'discord' / 'logs'
+    path = logs / 'Discord_updater_rCURRENT.log'
+    if not path.is_file():
+        return []
+    with path.open('rb') as handle:
+        handle.seek(max(0, path.stat().st_size - 400000))
+        lines = handle.read().decode('utf-8', 'replace').splitlines()
+    found = [line for line in lines if ' ERROR ' in line][-limit:]
+    return [redact(line)[:600] for line in found]
+
+
+def problem_report():
+    folder = state_root()
+    facts = {'version': VERSION}
+    for name, probe in (('discord_installed', lambda: discord_root().exists()),
+                        ('byedpi', lambda: 'bundled' if bundled_byedpi() else 'splitwire' if byedpi_path() else 'yok'),
+                        ('autostart', autostart_enabled),
+                        ('discord_running', lambda: discord_running(discord_root())),
+                        ('discord_tunnelled', lambda: discord_proxied(discord_root(), CURRENT['port'])
+                         if CURRENT['port'] else 'tünel kapalı'),
+                        ('discord_layout', lambda: discord_layout(discord_root())),
+                        ('discord_update_errors', discord_update_errors),
+                        ('self_test', lambda: self_test()['offline_self_test'])):
+        try:
+            facts[name] = probe()
+        except Exception as error:
+            facts[name] = 'hata: ' + type(error).__name__
+    try:
+        target = desktop_dir()
+    except Exception:
+        target = Path.home()
+    path = build_report(folder, target, facts)
+    log.info('problem report created')
+    reveal(path)
+    show('Sorun raporu masaüstüne kaydedildi:\n' + path.name +
+         '\n\nBu dosyayı size D-Tunnel\'i veren kişiye gönderin. Şifre veya hesap bilgisi içermez.')
+
+
+def run_bounded(coro, teardown=3):
+    """Like asyncio.run, but a stuck helper thread or connection can never keep the app alive:
+    leftover tasks get `teardown` seconds, the thread pool is not waited for."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        try:
+            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.wait(pending, timeout=teardown))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except Exception:
+            pass
+        executor = getattr(loop, '_default_executor', None)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+        loop.close()
+
+
+def run_app(autostart=False):
+    folder = state_root()
+    try:
+        app_lock = SingleInstance(folder / 'app.lock').__enter__()
+    except RuntimeError:
+        # Already open (icon clicked again): no error window, bring Discord forward instead.
+        if not autostart:
+            log.info('already running; bringing Discord forward')
+            if tunnel_running(folder):
+                _quiet(show_discord, discord_root())  # this click owns the foreground right
+            _quiet(send_request, folder, 'ac')
+        return
+    stop = threading.Event()
+
+    def toggle_autostart():
+        if autostart_enabled():
+            disable_autostart()
+        else:
+            enable_autostart(autostart_target())
+
+    app = {'stop': None, 'exit': False, 'running': False, 'lock': app_lock}
+    wake = threading.Event()
+
+    def end_tunnel(keep_discord):
+        ev = app['stop']
+        if ev is not None and app['running']:
+            ev.keep_discord = keep_discord
+            ev.set()
+
+    def do_uninstall():
+        if uninstall(from_tray=True):
+            app['exit'] = True; end_tunnel(False); wake.set()
+
+    def start_tunnel():
+        if not app['running']:
+            wake.set()
+
+    def stop_tunnel():
+        end_tunnel(True)
+
+    def close_all():
+        app['exit'] = True; end_tunnel(False); wake.set()
+
+    def quit_app():
+        app['exit'] = True; end_tunnel(True); wake.set()
+
+    def settings(update=None):
+        path = state_root() / 'ayarlar.json'
+        with SETTINGS_LOCK:  # menu, tunnel loop and update thread write different keys
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                data = {}
+            if update:
+                data.update(update)
+                temp = path.with_name('ayarlar.tmp')
+                temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+                os.replace(temp, path)
+            return data
+
+    def tunnel_browser(url='https://discord.com/login'):
+        if not CURRENT['port']:
+            raise RuntimeError('Önce tüneli başlatın.')
+        used = open_tunnel_browser(CURRENT['port'], state_root(), url, settings().get('browser'))
+        log.info('tunnel browser opened (%s)', used)
+
+    def general_browser():
+        loop = CURRENT['loop']
+        if loop is None:
+            raise RuntimeError('Önce tüneli başlatın.')
+        if GENERAL['server'] is None and not ask(
+                'Genel tünelli tarayıcı açılsın mı?\n\nBu ayrı pencerede TÜM siteler tünelden geçer; normal '
+                'tarayıcınız etkilenmez. Erişim engeli olan sitelere girmenin sorumluluğu size aittir.'):
+            return
+        port = asyncio.run_coroutine_threadsafe(start_general(), loop).result(10)
+        used = open_tunnel_browser(port, state_root(), 'https://www.google.com', settings().get('browser'),
+                                   everything=True)
+        app['general_window'] = True
+        ui.set(ui.state, ui.text)  # refresh menu: "close" item becomes active
+        log.info('general tunnel browser opened (%s)', used)
+
+    def general_off():
+        _quiet(close_general_browsers, state_root())
+        app['general_window'] = False
+        loop = CURRENT['loop']
+        if loop is not None:
+            asyncio.run_coroutine_threadsafe(stop_general(), loop).result(10)
+        ui.set(ui.state, ui.text)
+
+    def toggle_dock_hidden():
+        folder = state_root()
+        if settings().get('dock_gizle'):
+            settings({'dock_gizle': False})
+            set_dock_state(folder, False)  # running patched Discord shows its Dock icon at once
+            log.info('dock hiding off')
+            return
+        if not settings().get('dock_onay') and not ask(
+                "DENEYSEL: Discord'u Dock'tan gizle\n\nDiscord'un kendi modül dosyasına küçük bir satır eklenir "
+                "(Discord.app ve imzası değişmez; Discord kapanınca dosya eski haline döner). Discord'un kuralları "
+                "istemciyi değiştirmeyi yasaklar; tespit edilirse hesap kapatılabilir. Riski kabul ediyor musunuz?"):
+            return
+        settings({'dock_gizle': True, 'dock_onay': True})
+        set_dock_state(folder, True)
+        log.info('dock hiding on')
+        if app['running'] and not LAUNCH.get('dock_patch'):
+            if ask("Discord şu an bu ayar olmadan açık. Dock'tan gizlemek için Discord tünelle yeniden açılsın mı?"):
+                app['restart'] = True
+                end_tunnel(False)
+                wake.set()
+
+    def open_copied_link():
+        text = clipboard_text()
+        if not text.lower().startswith(('https://', 'http://')) or any(c.isspace() for c in text):
+            raise RuntimeError('Panoda bir bağlantı yok. Maildeki doğrulama bağlantısına sağ tıklayıp '
+                               '"Bağlantıyı kopyala" deyin, sonra tekrar deneyin.')
+        tunnel_browser(text)
+
+    def choose_browser(name):
+        settings({'browser': name})
+
+    update = {'available': None, 'busy': False}
+
+    def check_updates(manual=False):
+        if update['busy']:
+            if manual:
+                show('Güncellemeler şu an zaten denetleniyor ya da indiriliyor; biraz sonra tekrar bakın.')
+            return
+        update['busy'] = True
+        try:
+            found = updater.check(VERSION)
+        except Exception as error:
+            log.info('update check failed: %s: %s', type(error).__name__, redact(str(error))[:160])
+            if manual:
+                reason = str(error) if isinstance(error, updater.UpdateError) else 'İnternet bağlantısını kontrol edin.'
+                show('Güncellemeler denetlenemedi.\n\n' + reason, error=True)
+            return
+        finally:
+            update['busy'] = False
+        update['available'] = found
+        ui.set(ui.state, ui.text)  # menu shows/hides "Yeni sürüm hazır"
+        if found is None:
+            log.info('update check: up to date')
+            if manual:
+                show('En güncel sürümü kullanıyorsunuz (D-Tunnel ' + VERSION + ').')
+            return
+        log.info('update available: %s', found['surum'])
+        if manual:
+            install_update()
+        elif settings().get('bildirilen_surum') != found['surum']:
+            _quiet(settings, {'bildirilen_surum': found['surum']})  # one notice per new version, never a window
+            ui.notify('D-Tunnel ' + found['surum'] + ' hazır. Kurmak için simge menüsü > Güncellemeler.')
+
+    def install_update():
+        found = update['available']
+        if found is None:
+            check_updates(manual=True)
+            return
+        notes = next((e for e in found['notlar'] if e['surum'] == found['surum']), None)
+        lines = ((notes['yeni'] + notes['duzeltilen']) if notes else [])[:6]
+        summary = ''.join('\n• ' + line for line in lines)
+        if not ask('D-Tunnel ' + found['surum'] + ' hazır (şu an ' + VERSION + ').' +
+                   ('\n\nYenilikler:' + summary if summary else '') +
+                   "\n\nŞimdi kurayım mı? Discord birkaç saniyeliğine kapanıp tünelle yeniden açılır. "
+                   "Sesli sohbetteyseniz önce 'Hayır' deyip sonra kurabilirsiniz."):
+            return
+        if update['busy']:
+            return
+        update['busy'] = True
+        note = {'text': None, 'before': ui.text}
+
+        def status(text):
+            note['text'] = text
+            ui.set(ui.state, text)
+
+        def body():  # own thread: the menu (quit, uninstall…) stays usable during the download
+            try:
+                last = [-1]
+
+                def progress(percent):
+                    if percent // 10 != last[0]:
+                        last[0] = percent // 10
+                        status('Güncelleme indiriliyor… %' + str(min(percent, 100)))
+                status('Güncelleme indiriliyor…')
+                path = updater.download(found, state_root() / 'guncelleme', progress)
+                status('Güncelleme kuruluyor…')
+                log.info('update %s downloaded and verified; starting installer', found['surum'])
+                updater.start_install(path, found)  # the installer closes this app with the 'kapat' request
+                for _ in range(90):
+                    if app['exit']:
+                        return
+                    time.sleep(1)
+                log.info('update installer did not take over')
+                raise RuntimeError('Güncelleme başlatılamadı (virüs koruması engellemiş olabilir). '
+                                   'Daha sonra tekrar deneyin.')
+            except Exception as error:
+                log.info('update failed: %s: %s', type(error).__name__, redact(str(error))[:160])
+                show(str(error) or 'Güncelleme yapılamadı.', error=True)
+            finally:
+                update['busy'] = False
+                if not app['exit'] and ui.text == note['text']:
+                    ui.set(ui.state, 'Açık — Discord tünelle çalışıyor' if ui.state == 'running' else note['before'])
+        threading.Thread(target=body, daemon=True).start()
+
+    def show_notes():
+        found = update['available']
+        entries = updater.merge_notes(updater.bundled_notes(), found['notlar'] if found else [])
+        import base64
+        import io
+
+        def logo_uri():  # embedded: the page works wherever the browser opens it
+            buffer = io.BytesIO()
+            tray_module.make_logo(112).save(buffer, 'PNG')
+            return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+        page = state_root() / 'neler-yeni.html'
+        page.write_text(updater.notes_html(entries, VERSION, found['surum'] if found else None,
+                                           _quiet(logo_uri)), encoding='utf-8')
+        open_url(str(page))
+
+    def toggle_auto_update():
+        settings({'oto_guncelleme': not settings().get('oto_guncelleme', True)})
+
+    def chosen_browser():
+        names = [b[0] for b in _quiet(installed_browsers) or []]
+        choice = settings().get('browser')
+        return choice if choice in names else (names[0] if names else None)
+
+    ui = Tray(VERSION, {'report': problem_report, 'autostart': toggle_autostart, 'start': start_tunnel,
+                        'stop': stop_tunnel, 'browser': tunnel_browser, 'close_all': close_all,
+                        'copied': open_copied_link, 'choose_browser': choose_browser,
+                        'general': general_browser, 'general_off': general_off,
+                        'show_discord': lambda: show_discord(discord_root(), CURRENT['port']),
+                        'hide_discord': lambda: hide_discord(discord_root()),
+                        'dock': toggle_dock_hidden, 'dock_on': lambda: bool(settings().get('dock_gizle')),
+                        'mac': not WINDOWS,
+                        'general_on': lambda: GENERAL['server'] is not None,
+                        'chosen_browser': chosen_browser,
+                        'browsers': [b[0] for b in _quiet(installed_browsers) or []],
+                        'quit': quit_app, 'uninstall': do_uninstall,
+                        'update_check': lambda: check_updates(manual=True), 'update_install': install_update,
+                        'notes': show_notes, 'auto_update': toggle_auto_update,
+                        'auto_update_on': lambda: bool(settings().get('oto_guncelleme', True)),
+                        'update_available': lambda: (update['available'] or {}).get('surum')},
+              lambda: _quiet(autostart_enabled) or False, lambda: app['running'])
+
+    def worker():
+        if WINDOWS and getattr(sys, 'frozen', False):
+            # Windows registers the icon a moment after it appears; then show it next to the clock.
+            def promote():
+                for _ in range(10):
+                    time.sleep(3)
+                    if _quiet(promote_tray_icon, Path(sys.executable).resolve()):
+                        log.info('tray icon shown next to the clock')
+                        return
+            threading.Thread(target=promote, daemon=True).start()
+
+        def listen():
+            # Wishes from another copy of the app: icon clicked again, or uninstall from Settings.
+            started = time.time() - 5  # a wish left by an earlier run does not count; one sent at startup does
+            while not app['exit']:
+                time.sleep(1.5)
+                what = _quiet(take_request, folder, started)
+                if what == 'ac':
+                    if app['running']:
+                        REASK.set()
+                        if not WINDOWS:
+                            _quiet(show_discord, discord_root(), CURRENT['port'])
+                    else:
+                        wake.set()
+                elif what == 'kapat':
+                    log.info('closing for uninstall')
+                    close_all()
+                    return
+        threading.Thread(target=listen, daemon=True).start()
+
+        def updates_in_background():
+            # Only while the app runs (no separate watcher): shortly after start, then once a day.
+            previous = settings().get('son_surum')
+            if previous != VERSION:
+                _quiet(settings, {'son_surum': VERSION})
+                if previous:
+                    ui.notify('D-Tunnel ' + VERSION + ' sürümüne güncellendi. Yenilikler: Güncellemeler > Neler yeni.')
+            time.sleep(60)
+            while not app['exit']:
+                if settings().get('oto_guncelleme', True):
+                    _quiet(check_updates)
+                for _ in range(24 * 60):
+                    if app['exit']:
+                        return
+                    time.sleep(60)
+        threading.Thread(target=updates_in_background, daemon=True).start()
+        first = True
+        while not app['exit']:
+            if not first:
+                ui.set('stopped', 'Kapalı — tünel durduruldu')
+                wake.wait(); wake.clear()
+                if app['exit']:
+                    break
+            LAUNCH['folder'] = state_root()
+            LAUNCH['dock_hidden'] = False  # Discord ignores NODE_OPTIONS (tested 0.4.1 on Mac)
+            LAUNCH['dock_patch'] = False
+            if not WINDOWS:
+                _quiet(restore_dock_patch)  # never leave a patch from a crash behind
+                if settings().get('dock_gizle'):
+                    if not discord_data_readable():
+                        log.info('dock patch needs Full Disk Access')
+                        # Ask once per version (a new build needs the permission again); never nag every start.
+                        first_time = settings().get('tam_disk_soruldu') != VERSION
+                        if first_time:
+                            _quiet(settings, {'tam_disk_soruldu': VERSION})
+                        if first_time and ask("Discord'u Dock'tan gizlemek için D-Tunnel'a 'Tam Disk Erişimi' izni gerekiyor.\n\n"
+                               "Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi'nde D-Tunnel'ı açın, "
+                               "sonra D-Tunnel'ı kapatıp yeniden açın. Ayarlar sayfası açılsın mı?"):
+                            _quiet(open_full_disk_access_settings)
+                    set_dock_state(state_root(), True)
+                    LAUNCH['dock_patch'] = bool(_quiet(apply_dock_patch, state_root()))
+                    log.info('dock patch applied: %s', LAUNCH['dock_patch'])
+            ev = threading.Event(); ev.keep_discord = False
+            app['stop'], app['running'] = ev, True
+            wake.clear()  # a click that arrived before this start is already served by it
+            ui.set('starting', 'Bağlanıyor…')
+            natural = False
+            try:
+                run_bounded(supervise(autostart=autostart and first, ui=ui, stop=ev))
+                natural = not ev.is_set()  # Discord was closed by the user
+            except Exception as error:
+                log.info('stopped with error: %s: %s', type(error).__name__, redact(str(error))[:200])
+                ui.set('error', 'Hata — tünel kapalı')
+                text = str(error) or ('Bağlantı zaman aşımına uğradı.' if isinstance(error, TimeoutError)
+                                      else 'Beklenmeyen hata (' + type(error).__name__ + ').')
+                show(text + '\n\nTünel kapalı. Simge menüsünden "Tüneli başlat" ile yeniden deneyin.', error=True)
+            finally:
+                app['running'] = False
+                if not WINDOWS and LAUNCH.get('dock_patch'):
+                    _quiet(restore_dock_patch)  # loader file back to original; running Discord keeps its state
+                if app.get('general_window'):
+                    # The general listener closed with the tunnel; close its browser window too.
+                    _quiet(close_general_browsers, state_root())
+                    app['general_window'] = False
+            first = False
+            if app.pop('restart', False):
+                wake.set()  # dock setting changed: start again so Discord loads with it
+            if natural:
+                break  # Discord closed: the app closes with it, as before
+    ui.run(worker)
+    # Leftover daemon threads (a slow process query) must not keep a closed app in memory.
+    if getattr(sys, 'frozen', False):
+        os._exit(0)
+
+
+def self_test():
+    # No network, processes, GUI, installation, or state writes.
+    assert allowed_target('123456789012345678.discordsays.com',443)
+    assert allowed_target('test.discord.media',2096)
+    assert not allowed_target('example.invalid',443)
+    assert not valid_https_destination(LOOPBACK,443)
+    env = child_environment({'PATH':'synthetic','ALL_PROXY':'old'},54321)
+    assert env['PATH']=='synthetic' and env['ALL_PROXY']=='socks5://'+LOOPBACK+':54321'
+    # CA proof without host trust: only the bundled public roots, nothing from the host.
+    bundle = bundled_cafile()
+    frozen = getattr(sys, 'frozen', False)
+    if frozen:
+        home = next((p for p in Path(sys.executable).resolve().parents if p.suffix == '.app'),
+                    Path(getattr(sys, '_MEIPASS', sys.executable)).resolve())
+        assert bundle and Path(bundle).is_file() and Path(bundle).resolve().is_relative_to(home), \
+            'CA bundle must ship inside the app'
+        assert bundled_byedpi() is not None, 'ByeDPI must ship inside the app'
+        assert (updater.bundled_notes() or [{}])[0].get('surum') == VERSION, 'release notes must ship inside the app'
+    only_bundle = trusted_context(use_default=False)
+    assert only_bundle.verify_mode == ssl.CERT_REQUIRED and only_bundle.check_hostname
+    roots = only_bundle.cert_store_stats()['x509_ca']
+    names = {part[0][1] for cert in only_bundle.get_ca_certs() for part in cert['subject']
+             if part[0][0] == 'commonName'}
+    assert roots >= 50 and 'ISRG Root X1' in names, 'bundled public roots missing'
+    default = trusted_context()
+    assert default.verify_mode == ssl.CERT_REQUIRED and default.check_hostname
+    return {'version':VERSION,'offline_self_test':'PASS','platform':sys.platform,
+            'network_tested':False,'installed':False,
+            'byedpi_bundled': bundled_byedpi() is not None,
+            'notes_bundled': bool(updater.bundled_notes()), 'update_seal': updater.public_key() is not None,
+            'tray_available': tray_module.pystray is not None,
+            'ca_bundled_roots':roots,'ca_default_plus_bundle_roots':default.cert_store_stats()['x509_ca'],
+            'tls_verify':'CERT_REQUIRED+check_hostname'}
+
+
+def main():
+    if '--yes' in sys.argv:  # unattended: answer every question "Evet", no dialogs
+        os.environ['DT_ASSUME_YES'] = '1'
+    if '--self-test' in sys.argv:
+        value = json.dumps(self_test())
+        if '--report' in sys.argv:
+            Path(sys.argv[sys.argv.index('--report')+1]).write_text(value,encoding='utf-8')
+        elif sys.stdout:
+            print(value)
+        return
+    try:
+        setup_logging(state_root())
+    except OSError:
+        pass
+    try:
+        installed_mac = False
+        if not WINDOWS and getattr(sys, 'frozen', False):
+            bundle, data = current_bundle(), _quiet(read_marker, state_root()) or {}
+            # Installed = running from Applications and already set up for this copy/version.
+            installed_mac = (in_applications(bundle) and data.get('version') == VERSION and
+                             bool(data.get('app')) and same_path(data['app'], bundle))
+        if '--uninstall' in sys.argv:
+            uninstall()
+        elif '--update' in sys.argv:
+            mount = sys.argv[sys.argv.index('--dmg-mount') + 1] if '--dmg-mount' in sys.argv[:-1] else None
+            try:
+                install(update=True, dmg_mount=mount)
+            except Exception:
+                if mount and not WINDOWS:
+                    _quiet(updater.detach_later, mount, os.getpid())
+                raise
+        elif '--launch' in sys.argv or installed_mac:
+            run_app(autostart='--autostart' in sys.argv)
+        else:
+            install()
+    except Exception as error:
+        show(str(error), error=True)
+
+
+if __name__ == '__main__':
+    main()
