@@ -22,9 +22,9 @@ First public release. The project is renamed from "Discord Tunnel" to **D-Tunnel
 
 ### Added
 - In-app updates: a daily check (can be turned off), a notice when a new version is out, one-click install.
-  Every update is sealed with the maintainer's Ed25519 key and checked (seal, version, size, SHA-256) before it runs.
+  Every update is signed (Ed25519) and checked (seal, version, size, SHA-256) before it runs.
 - *What's new* page with the notes of every version.
-- One-click problem report sent to the maintainer, and optional automatic error reports
+- One-click problem report sent to the developer, and optional automatic error reports
   (asked once, at most once a day per error, personal data removed). See the README.
 - Safe migration from 0.4.x: settings, shortcuts and autostart move to the new name; nothing is deleted and
   a failed move is rolled back.

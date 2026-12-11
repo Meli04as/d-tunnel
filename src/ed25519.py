@@ -1,9 +1,9 @@
 """Ed25519 signatures (RFC 8032, section 5.1 / reference code in section 6).
 
-Used only to check that an update really comes from the project owner. Verification is the part
-the app needs; signing runs on the owner's computer (tools/surum_muhurle.py). Pure Python so the
+Used only to check that an update is an official release. The app only verifies; signing happens
+when a release is made, outside this repository. Pure Python so the
 Windows and the universal2 Mac build need no extra native library. Not constant-time: fine for
-verifying public data; the owner's one-off signing is not exposed to an attacker's timing.
+verifying public data; release signing is not exposed to an attacker's timing.
 """
 import hashlib
 

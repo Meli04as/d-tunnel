@@ -1,4 +1,4 @@
-"""In-app updates, the way Vorssaint does it, plus an owner's seal.
+"""In-app updates from GitHub releases, protected by a release signature.
 
 1. Look at the latest GitHub release of the project for guncelleme.json and its seal (.sig).
 2. Accept the description only if the seal matches the public key built into the app (update_key.py):
