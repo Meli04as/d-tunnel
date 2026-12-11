@@ -1493,7 +1493,7 @@ def run_app(autostart=False):
                     else:
                         wake.set()
                 elif what == 'kapat':
-                    log.info('closing for uninstall')
+                    log.info('closing on request (update or uninstall)')
                     close_all()
                     return
         threading.Thread(target=listen, daemon=True).start()
@@ -1506,6 +1506,8 @@ def run_app(autostart=False):
                 if previous:
                     ui.notify('D-Tunnel ' + VERSION + ' sürümüne güncellendi. Yenilikler: Güncellemeler > Neler yeni.')
             time.sleep(60)
+            if previous and previous != VERSION:  # the installer that started us has exited by now
+                _quiet(updater.clear_downloads, state_root() / 'guncelleme')
             while not app['exit']:
                 if settings().get('oto_guncelleme', True):
                     _quiet(check_updates)

@@ -302,5 +302,20 @@ class ReviewFixTests(unittest.TestCase):
         send.assert_not_called()
 
 
+class ClearDownloads(unittest.TestCase):
+    def test_removes_files_keeps_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'guncelleme'
+            (folder / 'mnt').mkdir(parents=True)
+            (folder / 'DTunnel-Setup-9.0.0.exe').write_bytes(b'x')
+            self.assertEqual(updater.clear_downloads(folder), 1)
+            self.assertEqual([p.name for p in folder.iterdir()], ['mnt'])
+
+    def test_missing_folder_is_fine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(updater.clear_downloads(Path(tmp) / 'yok'), 0)
+
+
 if __name__ == '__main__':
     unittest.main()
+

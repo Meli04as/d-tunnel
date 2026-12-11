@@ -195,6 +195,23 @@ def download(manifest, folder, progress=None, timeout=60):
     return target
 
 
+def clear_downloads(folder):
+    """After a finished update: drop the installer we downloaded (files only; the Mac 'mnt' folder stays)."""
+    removed = 0
+    try:
+        items = list(Path(folder).iterdir())
+    except OSError:
+        return 0
+    for item in items:
+        if item.is_file():
+            try:
+                item.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _detached(args):
     if sys.platform == 'win32':
         flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
