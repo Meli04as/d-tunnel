@@ -3,6 +3,14 @@
 All notable changes. The app shows the same notes in Turkish on its *Neler yeni* page
 ([`src/surum_notlari.json`](src/surum_notlari.json)). Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.3] - 2026-12-13
+
+### Fixed
+- macOS: when *Hide from Dock* lacks Full Disk Access, the menu item now says "izin gerekli" and the app explains
+  the real fix: remove the stale D-Tunnel entry from the Full Disk Access list and add it again (needed after each
+  update, because the ad-hoc signature changes).
+- macOS: no more pointless "reopen Discord?" question while the permission is missing.
+
 ## [0.5.2] - 2026-12-11
 
 ### Fixed
@@ -52,6 +60,7 @@ First public release. The project is renamed from "Discord Tunnel" to **D-Tunnel
 - Discord's own updater also goes through the tunnel.
 - A second click on the icon brings Discord to the front instead of showing an error.
 
+[0.5.3]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.3
 [0.5.2]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.2
 [0.5.1]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Meli04as/d-tunnel/releases/tag/v0.5.0

@@ -97,7 +97,8 @@ class Tray:
             item("Discord'u göster", lambda: self._safe(a['show_discord']), enabled=on, visible=bool(a.get('mac'))),
             item("Discord'u gizle (arkada çalışır)", lambda: self._safe(a['hide_discord']), enabled=on,
                  visible=bool(a.get('mac'))),
-            item("Discord'u Dock'tan gizle (deneysel)", lambda: self._safe(a['dock']),
+            item(lambda _: ("Discord'u Dock'tan gizle (izin gerekli)" if a.get('dock_needs_permission', bool)()
+                            else "Discord'u Dock'tan gizle (deneysel)"), lambda: self._safe(a['dock']),
                  checked=lambda _: a['dock_on'](), visible=bool(a.get('mac'))),
             menu.SEPARATOR,
             item('Tüneli başlat', lambda: self._safe(a['start']), enabled=off),

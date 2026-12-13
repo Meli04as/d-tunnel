@@ -1,5 +1,14 @@
 [
  {
+  "surum": "0.5.3",
+  "tarih": "2026-12-13",
+  "yeni": [],
+  "duzeltilen": [
+   "Mac: Dock'tan gizle için izin yoksa menü artık \"izin gerekli\" yazıyor ve doğru yolu gösteriyor: Tam Disk Erişimi listesindeki eski D-Tunnel satırını silip yeniden ekleyin.",
+   "Mac: izin yokken boş yere \"Discord yeniden açılsın mı?\" diye sorup durmuyor."
+  ]
+ },
+ {
   "surum": "0.5.2",
   "tarih": "2026-12-11",
   "yeni": [],

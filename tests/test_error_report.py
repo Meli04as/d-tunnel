@@ -470,6 +470,26 @@ class Disabled(Base):
         self.assertTrue(names['Hata olunca rapor gönder'].checked)
 
 
+    def test_dock_item_says_when_permission_is_missing(self):
+        import tray
+        if tray.pystray is None:
+            self.skipTest('pystray not available')
+        need = {'v': False}
+        actions = {k: (lambda: None) for k in ('report', 'autostart', 'start', 'stop', 'browser', 'close_all',
+                                               'copied', 'choose_browser', 'general', 'general_off', 'show_discord',
+                                               'hide_discord', 'dock', 'quit', 'uninstall', 'update_check',
+                                               'update_install', 'notes', 'auto_update', 'auto_report')}
+        actions.update(dock_on=lambda: True, general_on=lambda: False, chosen_browser=lambda: None,
+                       auto_update_on=lambda: True, update_available=lambda: None, browsers=[], mac=True,
+                       report_on=lambda: True, auto_report_on=lambda: False, dock_needs_permission=lambda: need['v'])
+        ui = tray.Tray('9.9.9', actions, lambda: False, lambda: False)
+        if ui.icon is None:
+            self.skipTest('no tray icon in this environment')
+        texts = lambda: [i.text if isinstance(i.text, str) else i.text(i) for i in ui.icon.menu.items]
+        self.assertIn("Discord'u Dock'tan gizle (deneysel)", texts())
+        need['v'] = True
+        self.assertIn("Discord'u Dock'tan gizle (izin gerekli)", texts())
+
 class Wiring(Base):
     def test_expected_user_choice_not_reported_but_real_error_is(self):
         self.settings[er.CONSENT_KEY] = True

@@ -36,7 +36,7 @@ import tray as tray_module
 import updater
 from tray import Tray
 
-VERSION = '0.5.2'
+VERSION = '0.5.3'
 clock = time.monotonic
 PRESETS = [('-s', '2', '--tlsrec', '1+s'),
            ('--split', '1', '--disorder', '3+s', '--mod-http=h,d', '--auto=torst', '--tlsrec', '1+s')]
@@ -195,6 +195,10 @@ def status_write(folder, state, **fields):
 CURRENT = {'port': None, 'loop': None}  # tunnel port/loop while running (for the tunnel browsers)
 SETTINGS_LOCK = threading.Lock()
 REASK = threading.Event()  # icon clicked again: the "Discord without tunnel" question may come back
+FULL_DISK_HELP = ("Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi'ni açın. Listede D-Tunnel zaten "
+                  "varsa anahtarını açıp kapatmak yetmez (eski sürüme aittir): D-Tunnel'ı seçip - ile silin, "
+                  "sonra + ile Uygulamalar'dan yeniden ekleyin. Her D-Tunnel güncellemesinden sonra bu gerekir. "
+                  "Ardından D-Tunnel'ı kapatıp yeniden açın.\n\nAyarlar sayfası açılsın mı?")
 UNTUNNELED_QUESTION = ("Discord tünelsiz açıldı (büyük ihtimalle kendini güncelleyip yeniden başlattı). "
                        "Tünelsiz Discord bağlanamayabilir.\n\n"
                        "Discord'u tünelle yeniden açayım mı?\n\n"
@@ -1326,6 +1330,11 @@ def run_app(autostart=False):
         settings({'dock_gizle': True, 'dock_onay': True})
         set_dock_state(folder, True)
         log.info('dock hiding on')
+        if not WINDOWS and not discord_data_readable():  # without the permission a restart cannot help
+            log.info('dock patch needs Full Disk Access')
+            if ask("Discord'u Dock'tan gizlemek için D-Tunnel'a 'Tam Disk Erişimi' izni gerekiyor.\n\n" + FULL_DISK_HELP):
+                _quiet(open_full_disk_access_settings)
+            return
         if app['running'] and not LAUNCH.get('dock_patch'):
             if ask("Discord şu an bu ayar olmadan açık. Dock'tan gizlemek için Discord tünelle yeniden açılsın mı?"):
                 app['restart'] = True
@@ -1455,6 +1464,8 @@ def run_app(autostart=False):
                         'show_discord': lambda: show_discord(discord_root(), CURRENT['port']),
                         'hide_discord': lambda: hide_discord(discord_root()),
                         'dock': toggle_dock_hidden, 'dock_on': lambda: bool(settings().get('dock_gizle')),
+                        'dock_needs_permission': lambda: (not WINDOWS and bool(settings().get('dock_gizle'))
+                                                          and _quiet(discord_data_readable) is False),
                         'mac': not WINDOWS,
                         'general_on': lambda: GENERAL['server'] is not None,
                         'chosen_browser': chosen_browser,
@@ -1535,9 +1546,8 @@ def run_app(autostart=False):
                         first_time = settings().get('tam_disk_soruldu') != VERSION
                         if first_time:
                             _quiet(settings, {'tam_disk_soruldu': VERSION})
-                        if first_time and ask("Discord'u Dock'tan gizlemek için D-Tunnel'a 'Tam Disk Erişimi' izni gerekiyor.\n\n"
-                               "Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi'nde D-Tunnel'ı açın, "
-                               "sonra D-Tunnel'ı kapatıp yeniden açın. Ayarlar sayfası açılsın mı?"):
+                        if first_time and ask("Discord'u Dock'tan gizlemek için D-Tunnel'a 'Tam Disk Erişimi' izni gerekiyor.\n\n" +
+                               FULL_DISK_HELP):
                             _quiet(open_full_disk_access_settings)
                     set_dock_state(state_root(), True)
                     LAUNCH['dock_patch'] = bool(_quiet(apply_dock_patch, state_root()))
