@@ -75,7 +75,8 @@ def _is_our_run(value):
     return 'discordtunnel.exe' in text or 'dtunnel.exe' in text
 
 
-_COMMAND = re.compile(r'\s*(?:"([^"]+)"|(.+?\.exe))(?=\s|$)(.*)', re.IGNORECASE | re.DOTALL)
+# Without quotes a path with a space is ambiguous for Windows, so it does not count.
+_COMMAND = re.compile(r'\s*(?:"([^"]+)"|([^\s"]+))(?=\s|$)(.*)', re.DOTALL)
 _STARTS_DISCORD = re.compile(r'--processStart\s+"?Discord\.exe"?(?=\s|$)', re.IGNORECASE)
 
 
@@ -85,7 +86,7 @@ def _is_discord_autostart(value):
     Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
     """
     match = _COMMAND.match(value) if isinstance(value, str) else None
-    if not match:
+    if not match or '%' in value:  # a value with variables could not be given back exactly: leave it alone
         return False
     same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
     program, root = same(match[1] or match[2]), str(discord_root())
@@ -176,7 +177,7 @@ def restore_discord_autostart():
     current = _reg_get(RUN_KEY, DISCORD_RUN)
     if current is None:
         _reg_set(RUN_KEY, DISCORD_RUN, data['value'])  # raises -> backup kept for next try
-    elif not _is_saved_discord_autostart(current):
+    elif not _is_discord_autostart(current):
         return False  # another program uses the name: leave it alone and keep the user's value in the backup
     backup.unlink()
     return True

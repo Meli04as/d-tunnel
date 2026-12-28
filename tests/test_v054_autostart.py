@@ -44,12 +44,17 @@ class Base(unittest.TestCase):
 class RecognitionTests(Base):
     def test_both_forms_of_discord(self):
         for value in (OLD, NEW, OLD.upper(), NEW.lower(), '"%s\\Discord.exe"' % ROOT,
-                      ROOT + r'\Update.exe --processStart Discord.exe',  # no quotes although the path has a space
-                      ROOT + r'\Discord.exe --processStart Discord.exe',
                       OLD.replace('\\', '/'), '  ' + NEW,
                       '"%s\\Update.exe" --processStart "Discord.exe" --process-start-args "--start-inactive"' % ROOT):
             with self.subTest(value=value):
                 self.assertTrue(integration._is_discord_autostart(value))
+
+    def test_no_quotes_are_fine_only_without_a_space_in_the_path(self):
+        for root, expected in ((ROOT, False), (r'C:\Users\ad\AppData\Local\Discord', True)):
+            with self.subTest(root=root), patch.object(integration, 'discord_root', lambda: root):
+                for tail in (r'\Update.exe --processStart Discord.exe', r'\Discord.exe --processStart Discord.exe',
+                             r'\Discord.exe'):
+                    self.assertIs(integration._is_discord_autostart(root + tail), expected)
 
     def test_everything_else_stays(self):
         for value in (None, 5, b'x', '', '   ', '"', '"%s' % ROOT, ROOT,
@@ -64,6 +69,7 @@ class RecognitionTests(Base):
                       '"%s\\..\\Other\\Discord.exe"' % ROOT,
                       '"%s" --launch --autostart' % EXE,
                       '"%s\\DiscordTunnelPilot\\DiscordTunnel.exe" --launch --autostart' % LOCAL,
+                      r'"%LOCALAPPDATA%\Discord\Discord.exe" --processStart Discord.exe', NEW + ' %EXTRA%',
                       r'"C:\Tools\Update.exe" --for discord',
                       r'"C:\Tools\helper.exe" "%s\Discord.exe"' % ROOT):
             with self.subTest(value=value):
@@ -117,14 +123,17 @@ class TakeOverTests(Base):
 
 class NameTakenTests(Base):
     def test_backup_survives_while_another_program_uses_the_name(self):
-        self.set_run(NEW)
-        integration.enable_autostart(EXE)
-        self.set_run(r'"C:\Tools\other.exe"')
-        integration.disable_autostart()
-        self.assertEqual(self.run_value(), r'"C:\Tools\other.exe"')
-        self.reg.values.pop((integration.RUN_KEY, 'Discord'))
-        self.assertTrue(integration.restore_discord_autostart())
-        self.assertEqual(self.run_value(), NEW)
+        canary = OLD.replace(r'\Discord\U', r'\DiscordCanary\U').replace('Discord.exe', 'DiscordCanary.exe')
+        for other in (r'"C:\Tools\other.exe"', canary):
+            with self.subTest(other=other):
+                self.set_run(NEW)
+                integration.enable_autostart(EXE)
+                self.set_run(other)
+                integration.disable_autostart()
+                self.assertEqual(self.run_value(), other)
+                self.reg.values.pop((integration.RUN_KEY, 'Discord'))
+                self.assertTrue(integration.restore_discord_autostart())
+                self.assertEqual(self.run_value(), NEW)
 
 
 class UpgradeTests(Base):
