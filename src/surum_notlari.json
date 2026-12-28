@@ -7,6 +7,7 @@
    "Uygulama dışarıdan kapatılınca (izin değişince çıkan \"Çık ve Yeniden Aç\", oturum kapatma, zorla kapatma, çökme) arkada tünel yardımcısı kalmıyor.",
    "Discord tünelle çalışırken boş yere \"Discord tünelsiz açıldı\" sorusu gelmiyor; gerçekten tünelsizse oturumda bir kez soruluyor.",
    "Bilgisayar uykudan uyanınca tünel, tek bir başarısız okuma yüzünden kapanmıyor.",
+   "Windows: yeni kurulan Discord'un kendi otomatik açılması da artık tanınıyor; D-Tunnel ile ikisi birden açılmıyor. Kapatınca ya da kaldırınca eski hâline dönüyor.",
    "Mac: eski sürümlerden geride kalan yardımcılar ilk açılışta kapatılıyor; başka programlara dokunulmaz.",
    "Mac: kaldırınca D-Tunnel'ın sakladığı eski sürümler de Çöp Sepeti'ne gidiyor.",
    "Mac: Dock'tan gizle için verdiğiniz Tam Disk Erişimi izni bu güncellemede bir kez daha düşebilir; listeden silip yeniden ekleyin. İmza artık sabit: sonraki güncellemelerde iznin kalması bekleniyor, henüz denenmedi."

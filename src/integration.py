@@ -4,11 +4,13 @@ Only per-user locations are touched (HKCU / ~/Library/LaunchAgents). Discord's o
 autostart value is backed up before removal and restored on uninstall.
 """
 import json
+import ntpath
 import plistlib
+import re
 import sys
 from pathlib import Path
 
-from platform_support import WINDOWS, state_root
+from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 UNINSTALL_BASE = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -73,9 +75,29 @@ def _is_our_run(value):
     return 'discordtunnel.exe' in text or 'dtunnel.exe' in text
 
 
+_COMMAND = re.compile(r'\s*(?:"([^"]+)"|(.+?\.exe))(?=\s|$)(.*)', re.IGNORECASE | re.DOTALL)
+_STARTS_DISCORD = re.compile(r'--processStart\s+"?Discord\.exe"?(?=\s|$)', re.IGNORECASE)
+
+
 def _is_discord_autostart(value):
-    text = (value or '').lower()
-    return 'update.exe' in text and 'discord' in text
+    """Discord's own Run value: a program in Discord's install folder, not just a text that mentions Discord.
+    Until Dec 2026: "<root>\\Update.exe" --processStart Discord.exe
+    Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
+    """
+    match = _COMMAND.match(value) if isinstance(value, str) else None
+    if not match:
+        return False
+    same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
+    program, root = same(match[1] or match[2]), str(discord_root())
+    if program == same(ntpath.join(root, 'Discord.exe')):
+        return True
+    return program == same(ntpath.join(root, 'Update.exe')) and _STARTS_DISCORD.search(match[3]) is not None
+
+
+def _is_saved_discord_autostart(value):
+    """A value from our own backup file. Up to 0.5.3 the check before saving was looser: still give those back."""
+    text = (value or '').lower() if isinstance(value, str) else ''
+    return bool(text) and (_is_discord_autostart(value) or ('update.exe' in text and 'discord' in text))
 
 
 # ---------- autostart ----------
@@ -149,7 +171,7 @@ def restore_discord_autostart():
         data = json.loads(backup.read_text(encoding='utf-8'))
     except (ValueError, OSError):
         return False
-    if not _is_discord_autostart(data.get('value')):
+    if not _is_saved_discord_autostart(data.get('value')):
         return False
     if _reg_get(RUN_KEY, DISCORD_RUN) is None:
         _reg_set(RUN_KEY, DISCORD_RUN, data['value'])  # raises -> backup kept for next try

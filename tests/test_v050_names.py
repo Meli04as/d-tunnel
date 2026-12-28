@@ -346,6 +346,9 @@ class RegistryNameTests(unittest.TestCase):
         started = patch('integration.state_root', return_value=Path(self.temp.name))
         started.start()
         self.addCleanup(started.stop)
+        started = patch('integration.discord_root', return_value='C:\\Users\\synthetic\\AppData\\Local\\Discord')
+        started.start()
+        self.addCleanup(started.stop)
 
     def test_names(self):
         self.assertEqual(integration.OUR_RUN, 'DTunnel')
