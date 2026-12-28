@@ -444,7 +444,8 @@ async def supervise(autostart=False, ui=None, stop=None):
                     if not unreadable:
                         unread_since = awake
                         log.info('Discord state unreadable (%s); trying again', type(error).__name__)
-                    unreadable, absent = True, None  # "closed" needs readings in a row
+                    # Both "closed" and "without tunnel" need readings in a row.
+                    unreadable, absent, direct = True, None, 0
                     if awake - unread_since > 60:
                         raise RuntimeError('Discord durumu uzun süre okunamadı; yalnız kendi tüneli kapanıyor.')
                     await asyncio.sleep(2)
@@ -503,7 +504,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                 elif not seen and awake - launched_at >= 90:
                     raise RuntimeError('Discord açılamadı; yalnız kendi tüneli kapanıyor.')
                 elif seen:
-                    absent = awake if absent is None else absent
+                    absent, direct = awake if absent is None else absent, 0
                     if awake - absent >= 20:
                         log.info('Discord closed; tunnel stopping')
                         break
@@ -645,7 +646,7 @@ def remove_shortcut(path, target):
 # install over an old one can find, close, move and clean up everything of the old install.
 PRODUCT, OLD_PRODUCT = 'DTunnel', 'DiscordTunnelPilot'
 EXE_NAME, OLD_EXE_NAME = 'DTunnel.exe', 'DiscordTunnel.exe'
-MAC_EXE_NAMES = helper_guard.APP_PROGRAMS
+MAC_EXE_NAMES = ('DTunnel', 'DiscordTunnelPilot', 'DiscordTunnel')
 
 
 def old_state_root():
@@ -1146,7 +1147,8 @@ def uninstall(from_tray=False):
     else:
         data = data or old_data
         app = Path(data['app']) if data and data.get('app') else Path.home() / 'Applications' / APP_NAME
-        _quiet(stop_orphan_helpers, app / helper_guard.BUNDLED)
+        if data is not None:
+            _quiet(stop_orphan_helpers, app / helper_guard.BUNDLED)
         if data is not None and app.exists() and not app.is_symlink():
             try:
                 _trash(app)
@@ -1154,6 +1156,16 @@ def uninstall(from_tray=False):
                 log.info('uninstall: app not moved to the Trash (%s)', type(error).__name__)
                 raise RuntimeError("D-Tunnel Çöp Sepeti'ne taşınamadı; kaldırma tamamlanmadı. Yeniden deneyin ya da "
                                    "D-Tunnel'ı kapatıp Uygulamalar klasöründen Çöp Sepeti'ne sürükleyin.") from None
+        for item in folders:
+            backups = item / 'onceki-surumler.noindex'  # kept old versions of the app: to the Trash as well
+            if backups.is_dir() and not backups.is_symlink():
+                try:
+                    _trash(backups)
+                except Exception as error:
+                    log.info('uninstall: kept versions not moved to the Trash (%s)', type(error).__name__)
+                    raise RuntimeError("D-Tunnel'ın sakladığı eski sürümler Çöp Sepeti'ne taşınamadı; kaldırma "
+                                       "tamamlanmadı. Yeniden deneyin ya da şu klasörü kendiniz silin:\n" +
+                                       str(backups)) from None
         for item in folders:
             for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
                          'tunnel.log.eski', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt',
@@ -1163,18 +1175,26 @@ def uninstall(from_tray=False):
                     (item / name).unlink()
                 except OSError:
                     pass
-            backups = item / 'onceki-surumler.noindex'  # kept old versions of the app: to the Trash as well
-            if backups.is_dir() and not backups.is_symlink():
-                _quiet(_trash, backups)
             updates = item / 'guncelleme'
             if updates.is_dir():
                 if (updates / 'mnt').is_dir():
                     _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
                            capture_output=True, timeout=60)
-                _quiet(shutil.rmtree, updates)
+                remove_downloads(updates)
             remove_status_and_empty_folder(item)
     show('D-Tunnel kaldırıldı.' + ('' if WINDOWS else ' Uygulama Çöp Sepeti\'ne taşındı.'))
     return True
+
+
+def remove_downloads(folder):
+    """macOS uninstall: only the installers we downloaded; anything else in the folder stays."""
+    for path in list(folder.glob('DTunnel-*.dmg')) + list(folder.glob('DTunnel-*.dmg.part')):
+        _quiet(path.unlink)
+    for path in (folder / 'mnt', folder):
+        try:
+            path.rmdir()  # only succeeds when it is empty
+        except OSError:
+            pass
 
 
 def remove_status_and_empty_folder(folder):

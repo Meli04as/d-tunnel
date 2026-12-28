@@ -59,7 +59,7 @@ class DiscordStateTests(unittest.TestCase):
 
 
 class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
-    async def watch(self, rows, passes, answer=False, ui=None, transport=None):
+    async def watch(self, rows, passes, answer=False, ui=None, transport=None, running=None):
         """The real watch loop and detection on synthetic process lists: rows(n) = list at the n-th reading."""
         self.addCleanup(app.REASK.clear)
         real_ask, readings = app.ask_in_background, iter(range(10**6))
@@ -71,7 +71,8 @@ class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
                 time.sleep(.001)
             return box
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[False] + [True] * passes + [False] * 10, clock=range(0, 10**6, 7))
+            m = lifecycle_patches(stack, clock=range(0, 10**6, 7),
+                                  running=running or [False] + [True] * passes + [False] * 10)
             m['discord_proxied'].side_effect = ps.discord_proxied
             if transport:
                 m['test_transport'].side_effect = transport
@@ -145,6 +146,14 @@ class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
                 m, _ = await self.watch(rows, 60)
                 m['ask'].assert_not_called()
                 self.assertFalse(app.REASK.is_set())
+
+    async def test_a_failed_or_empty_reading_between_starts_the_count_again(self):
+        for between in (subprocess.TimeoutExpired('synthetic', 8), False):
+            with self.subTest(between=between):
+                running = [False] + ([True] * 4 + [between]) * 8 + [False] * 10
+                m, logs = await self.watch(lambda n: [PLAIN], 0, running=running)
+                m['ask'].assert_not_called()
+                self.assertNotIn('Discord running without tunnel', logs)
 
     async def test_icon_click_while_the_question_is_open_does_not_ask_twice(self):
         for answer in (False, True):

@@ -11,6 +11,7 @@ time one helper stayed behind. Now the operating system tells us that the app is
 arguments, by this user, and without a parent app qualifies; anything uncertain is left alone.
 """
 import os
+import plistlib
 import re
 import signal
 import subprocess
@@ -103,7 +104,16 @@ def attach(child, binary):
 
 
 BUNDLED = 'Contents/Frameworks/byedpi/ciadpi'
-APP_PROGRAMS = ('DTunnel', 'DiscordTunnelPilot', 'DiscordTunnel')  # our program inside the bundle, by age
+BUNDLE_IDS = ('app.dtunnel', 'local.discordtunnel.pilot')  # now, and before 0.5.0
+
+
+def _our_bundle(bundle):
+    """The package names itself D-Tunnel in its Info.plist; a similar folder or file name is not enough."""
+    try:
+        with open(bundle / 'Contents/Info.plist', 'rb') as source:
+            return plistlib.load(source).get('CFBundleIdentifier') in BUNDLE_IDS
+    except Exception:  # missing, unreadable or damaged: not proven to be ours
+        return False
 
 
 def _ours(path, binary, backup_dir):
@@ -112,12 +122,13 @@ def _ours(path, binary, backup_dir):
         return False
     try:
         path = Path(path).resolve()
+        if not _our_bundle(path.parents[3]):
+            return False
         if binary is not None and path == Path(binary).resolve():
             return True
         # Kept old versions are named 'D-Tunnel.app.previous-…' (see copy_mac_bundle, retire_other_copies).
         return (backup_dir is not None and '.app.previous-' in path.parents[3].name
-                and path.parents[4] == Path(backup_dir).resolve()
-                and any((path.parents[3] / 'Contents/MacOS' / name).is_file() for name in APP_PROGRAMS))
+                and path.parents[4] == Path(backup_dir).resolve())
     except (OSError, IndexError):
         return False
 

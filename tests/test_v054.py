@@ -1,6 +1,7 @@
 import os; os.environ['DT_HEADLESS'] = '1'  # never open windows during tests
 """0.5.4: the tunnel helper never outlives the app. Real processes, but only ones these tests start:
 a small stand-in for ByeDPI in a temp folder. The installed app, its helpers and Discord are never looked at."""
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -82,6 +83,11 @@ class MacHelperTests(unittest.TestCase):
         cls.binary.parent.mkdir(parents=True)
         subprocess.run(['cc', '-o', str(cls.binary), str(source)], check=True, capture_output=True, timeout=60)
         cls.backups = cls.root / 'onceki-surumler.noindex'
+        cls.name(cls.binary, 'app.dtunnel')
+
+    @staticmethod
+    def name(helper, bundle_id):
+        (helper.parents[2] / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
 
     def copy(self, relative):
         target = self.root / relative
@@ -147,8 +153,7 @@ class MacHelperTests(unittest.TestCase):
 
     def test_leftovers_of_installed_and_older_copies_are_stopped(self):
         old = self.copy('onceki-surumler.noindex/D-Tunnel.app.previous-.DTunnel-install-ab12cd34/' + hg.BUNDLED)
-        (old.parents[3] / 'Contents/MacOS').mkdir()
-        (old.parents[3] / 'Contents/MacOS/DTunnel').write_text('x')
+        self.name(old, 'local.discordtunnel.pilot')
         pids = [self.orphan(self.binary, *self.ours()), self.orphan(old, *self.ours())]
         find = lambda: hg.find_orphans(self.binary, self.backups, app.PRESETS)
         self.assertEqual(sorted(find()), sorted(pids))
@@ -163,11 +168,16 @@ class MacHelperTests(unittest.TestCase):
 
     def test_only_our_own_orphans_are_found(self):
         foreign = self.orphan(self.copy('SplitWire-Turkey.app/' + hg.BUNDLED), *self.ours())
-        unknown = self.orphan(self.copy('onceki-surumler.noindex/Other.app.previous-1/' + hg.BUNDLED), *self.ours())
+        other = self.copy('onceki-surumler.noindex/Other.app.previous-1/' + hg.BUNDLED)
+        self.name(other, 'example.other')
+        (other.parents[2] / 'MacOS').mkdir()
+        (other.parents[2] / 'MacOS/DTunnel').write_text('x')  # a matching file name proves nothing
+        unknown = self.orphan(other, *self.ours())
         by_hand = self.orphan(self.binary, '-i', LOOPBACK, '-p', str(app.free_port()), '--split', '9')
         process, in_use = self.fake_app('wait')  # its app is still running
         self.assertTrue(all(alive(pid) for pid in (foreign, unknown, by_hand, in_use)))
         self.assertEqual(hg.find_orphans(self.binary, self.backups, app.PRESETS), [])
+        self.assertEqual(hg.find_orphans(other, None, app.PRESETS), [])  # not even at the installed place
 
     def test_clean_up_is_inert_in_tests(self):
         with patch('helper_guard.run') as run:

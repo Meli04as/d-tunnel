@@ -200,6 +200,40 @@ class MacV020Tests(unittest.TestCase):
         show.assert_not_called()
         self.assertTrue((app.state_root() / 'installation.json').exists())
 
+    def test_uninstall_reports_kept_versions_that_cannot_be_moved(self):
+        self.seed_installed()
+        (app.state_root() / 'onceki-surumler.noindex').mkdir()
+
+        def trash(path):
+            if path.name == 'onceki-surumler.noindex':
+                raise RuntimeError('synthetic')
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show') as show, \
+                patch('portable_app._trash', side_effect=trash):
+            with self.assertRaises(RuntimeError) as caught:
+                app.uninstall()
+        self.assertIn('eski sürümler', str(caught.exception))
+        show.assert_not_called()
+        self.assertTrue((app.state_root() / 'installation.json').exists())
+
+    def test_uninstall_removes_only_our_downloads(self):
+        self.seed_installed()
+        updates = app.state_root() / 'guncelleme'
+        for foreign in (False, True):
+            updates.mkdir(parents=True, exist_ok=True)
+            app.write_marker(app.state_root() / 'installation.json')
+            for name in ('DTunnel-Mac-9.9.9.dmg', 'DTunnel-Mac-9.9.9.dmg.part') + (('notlarim.txt',) if foreign else ()):
+                (updates / name).write_text('x')
+            with patch('portable_app.ask', return_value=True), patch('portable_app.show'), patch('portable_app._trash'):
+                app.uninstall()
+            self.assertEqual([p.name for p in updates.iterdir()] if updates.exists() else None,
+                             ['notlarim.txt'] if foreign else None)
+
+    def test_uninstall_without_our_marker_stops_no_process(self):
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show'), \
+                patch('portable_app.stop_orphan_helpers') as stop:
+            app.uninstall()
+        stop.assert_not_called()
+
     def test_uninstall_declined_changes_nothing(self):
         self.seed_installed()
         with patch('portable_app.ask', return_value=False), patch('portable_app._trash') as trash:
