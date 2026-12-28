@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from tls_trust import trusted_context
 
 TIMEOUT=10
+IDLE_LIMIT=300
 UPSTREAM_PORT=1080
 
 
@@ -107,11 +108,18 @@ class Bridge:
   except BaseException:writer.close();self.writers.discard(writer);raise
   return reader,writer
  async def relay(self,left_r,left_w,right_r,right_w):
+  # One clock for both directions: a long download is silent on the way up, but the connection is in use.
+  now=asyncio.get_running_loop().time;active=now()
   async def pump(reader,writer):
+   nonlocal active
    while True:
-    data=await asyncio.wait_for(reader.read(65536),300)
+    try:data=await asyncio.wait_for(reader.read(65536),active+IDLE_LIMIT-now())
+    except asyncio.TimeoutError:
+     if now()<active+IDLE_LIMIT:continue
+     raise
     if not data:return
     writer.write(data);await asyncio.wait_for(writer.drain(),TIMEOUT)
+    active=now()
   tasks=[asyncio.create_task(pump(left_r,right_w)),asyncio.create_task(pump(right_r,left_w))]
   try:
    done,pending=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)

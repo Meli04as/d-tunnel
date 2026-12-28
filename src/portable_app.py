@@ -161,22 +161,30 @@ async def start_owned_upstream(binary, preset):
         raise
 
 
-async def find_working_upstream(binary, first=0):
+HELPER = {'starts': True}  # did the helper start at the last try? If not, waiting for the internet is not the point
+
+
+async def find_working_upstream(binary, first=0, quiet=False):
     """Try the connection methods (starting with `first`); return (helper, index) or (None, None).
-    On failure the bridge keeps pointing at the helper it used before."""
+    On failure the bridge keeps pointing at the helper it used before. quiet: a repeated try, hours without
+    internet must not push the useful lines out of the log."""
     previous = bridge.UPSTREAM_PORT
+    HELPER['starts'] = False
     order = [first] + [i for i in range(len(PRESETS)) if i != first]
     for index in order:
         upstream, ok = None, False
         try:
             upstream, _ = await start_owned_upstream(binary, PRESETS[index])
+            HELPER['starts'] = True
             ok = bool(await test_transport())
             if ok:
                 log.info('transport ok with preset %d', index)
                 return upstream, index
-            log.info('preset %d failed: no answer', index)
+            if not quiet:
+                log.info('preset %d failed: no answer', index)
         except Exception as error:  # a captive portal or odd reply must never end the tunnel
-            log.info('preset %d failed: %s', index, type(error).__name__)
+            if not quiet:
+                log.info('preset %d failed: %s', index, type(error).__name__)
         finally:
             if not ok:
                 if upstream:
@@ -235,8 +243,18 @@ UNTUNNELED_QUESTION = ("Discord tünelsiz açıldı (büyük ihtimalle kendini g
 
 # The clock also counts the time the computer sleeps (Windows: QueryPerformanceCounter). One pass of the watch
 # loop therefore adds at most this much to a wait that ends the tunnel: a little more than a slow pass takes, so
-# "Discord closed" (20 s) needs at least 3 readings in a row and "unreadable" (60 s) at least 7.
+# "Discord closed" (20 s) needs at least 3 readings in a row.
 MAX_STEP = 10
+
+WAITING_STATUS = 'Bağlantı bekleniyor; internet gelince kendiliğinden açılır'
+HELPER_STATUS = 'Tünel parçası başlatılamıyor (virüs koruması engelliyor olabilir); yeniden denenecek'
+RETRY_PAUSES = (5, 10, 20, 30, 60)  # seconds between tries without a connection; the last one repeats
+STOP_POLL = 1  # a running try looks this often (seconds) whether the user stopped
+LONG_WAIT = 60  # after a longer wait an open Discord may already be in use (voice call)
+CLOSED_AFTER = 20  # Discord must be away this long before it counts as closed ...
+CLOSED_AFTER_EARLY, EARLY = 90, 180  # ... and longer if it went away early: it updates itself and comes back
+HEALTH_CHECK, HEALTH_RETRY = 300, 30  # connection check; sooner after a failed one, to notice that it is back
+UNREADABLE_LONG, SLOW_READ = 60, 10  # unreadable for longer than this: read only this often
 
 
 def ask_in_background(message):
@@ -344,25 +362,74 @@ async def stop_general():
         log.info('general browser tunnel off')
 
 
+async def unless_stopped(coro, stopped):
+    """Result of `coro`; None if the user stops first (it is cancelled then and cleans up after itself)."""
+    task = asyncio.ensure_future(coro)
+    try:
+        while not task.done() and not stopped():
+            await asyncio.wait({task}, timeout=STOP_POLL)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+    # It may have finished just before the cancel: its helper must reach the caller then.
+    return None if task.cancelled() else task.result()
+
+
+async def pause(seconds, stopped):
+    for _ in range(seconds):
+        if stopped():
+            return
+        await asyncio.sleep(1)
+
+
+async def wait_for_upstream(binary, note, stopped, first=0):
+    """Try until a connection method works: (helper, method, failed tries). The helper is None only if the user
+    stopped. No connection is normal at login (Wi-Fi not up yet), so it is a status text and not an error."""
+    failed = 0
+    while not stopped():
+        upstream, method = await unless_stopped(find_working_upstream(binary, first, bool(failed)), stopped) or (None, None)
+        if upstream is not None:
+            return upstream, method, failed
+        if stopped():
+            break
+        if not failed:
+            log.info('no connection; waiting for it')
+        note('starting', WAITING_STATUS if HELPER['starts'] else HELPER_STATUS)
+        await pause(RETRY_PAUSES[min(failed, len(RETRY_PAUSES) - 1)], stopped)
+        failed += 1
+    return None, None, failed
+
+
+async def discord_open_now(root, stopped):
+    """A certain answer: an unreadable state is neither "open" nor "closed". None if the user stops first."""
+    while not stopped():
+        try:
+            return await asyncio.to_thread(discord_running, root)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            log.info('Discord state unreadable (%s); trying again', type(error).__name__)
+            await pause(5, stopped)
+    return None
+
+
 async def supervise(autostart=False, ui=None, stop=None):
     folder, root, binary = state_root(), discord_root(), byedpi_path()
     note = ui.set if ui is not None else (lambda *_: None)
+
+    def stopped():
+        return stop is not None and stop.is_set()
     with SingleInstance(folder / 'runtime.lock'):
-        if await asyncio.to_thread(discord_running, root):
-            # Autostart: Discord just started without the tunnel; switch it over silently.
+        opened = await discord_open_now(root, stopped)  # a slow login may need more than one reading
+        if opened is None:
+            return
+        if opened:
             if not autostart and not await asyncio.to_thread(
                     ask, "Discord şu an tünelsiz açık.\n\nDiscord'u kapatıp tünelle yeniden açayım mı? "
                     "(Açık sesli görüşme varsa birkaç saniye kesilir.)"):
                 raise RuntimeError('Discord açık bırakıldı; tünel başlatılmadı.')
-            log.info('existing Discord closing for tunnel restart (autostart=%s)', autostart)
-            distribution = await asyncio.to_thread(running_distribution, root)
-            note('starting', 'Discord yeniden başlatılıyor…')
-            if not await asyncio.to_thread(quit_discord, root):
-                raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
-        else:
-            if await asyncio.to_thread(discord_absent, root):  # before the network test, whose failure would hide it
-                raise RuntimeError(DISCORD_ABSENT)
-            distribution = None
+        elif await asyncio.to_thread(discord_absent, root):  # before the network test, whose failure would hide it
+            raise RuntimeError(DISCORD_ABSENT)
+        may_close = autostart or opened  # autostart, or the user has just agreed
         if not WINDOWS:
             await asyncio.to_thread(_quiet, stop_orphan_helpers, bundled_byedpi())
         upstream = None
@@ -370,27 +437,50 @@ async def supervise(autostart=False, ui=None, stop=None):
         server = None
         try:
             note('starting', 'Bağlantı yöntemi deneniyor…')
-            upstream, method = await find_working_upstream(binary)
-            if upstream is None:
-                raise RuntimeError('Bu ağda tünel bağlantısı kurulamadı. Sistem ağ ayarları değiştirilmedi. '
-                                   'Sorun raporu için D-Tunnel\'i yeniden açıp tepsi menüsünü kullanın.')
+            began = clock()
+            # The tunnel is proven first; until then an open Discord stays open.
+            upstream, method, failed = await wait_for_upstream(binary, note, stopped)
+            if failed and upstream is not None:
+                opened = await discord_open_now(root, stopped)  # it may have changed during the wait
+            if stopped():
+                log.info('user stopped before Discord was launched')
+                note('starting', 'Kapanıyor…')
+                return
+            # Never closed silently after a long wait (the user may be in a call by now, whatever the answer was
+            # at the start), nor if the user was never asked about it:
+            # the watch loop below then asks, as for any Discord without the tunnel.
+            adopted = opened and (not may_close or clock() - began > LONG_WAIT)
             server = await asyncio.start_server(proxy.handle, LOOPBACK, 0, limit=16384)
             port = server.sockets[0].getsockname()[1]
             CURRENT['port'], CURRENT['root'] = port, root
             CURRENT['loop'] = asyncio.get_running_loop()
-            await asyncio.to_thread(launch_discord, root, port, distribution)
-            log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
-            note('running', 'Açık — Discord tünelle çalışıyor')
-            start, absent, seen, last = clock(), None, False, 0
+            if adopted:
+                log.info('tunnel ready; Discord was opened during the wait and stays open')
+                await asyncio.to_thread(_quiet, suppress_discord_autostart)
+                note('error', UNTUNNELED_STATUS)
+            else:
+                distribution = None
+                if opened:
+                    # Autostart: Discord just started without the tunnel; switch it over silently.
+                    log.info('existing Discord closing for tunnel restart (autostart=%s)', autostart)
+                    distribution = await asyncio.to_thread(running_distribution, root)
+                    note('starting', 'Discord yeniden başlatılıyor…')
+                    if not await asyncio.to_thread(quit_discord, root):
+                        raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
+                await asyncio.to_thread(launch_discord, root, port, distribution)
+                log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
+                note('running', 'Açık — Discord tünelle çalışıyor')
+            start, absent, seen, last = clock(), None, adopted, 0
             awake, previous = 0, start  # time spent awake since the start
-            launched_at, unreadable, unread_since = 0, False, 0
+            launched_at = None if adopted else 0  # awake time of our last launch; None: not launched by us
+            unreadable, unread_since, unread_long, read_at = False, 0, False, 0
             checked, direct = 0, 0
             seen_text, seen_lines = None, 0
             # Discord found without the tunnel (e.g. it restarted itself for an update): never close it
             # on our own (0.4.5 did, which dropped friends from voice in a loop). Ask once; "Hayır" is final
             # until the user clicks the D-Tunnel icon again. 0.5.4: one question per session, whatever the answer;
             # after that only the status text says it, and the icon brings the question back.
-            question, asked, warned = None, False, False
+            question, asked, warned = None, False, adopted
 
             def note_connected():
                 # A working connection does not mean that Discord uses it.
@@ -401,7 +491,7 @@ async def supervise(autostart=False, ui=None, stop=None):
             # Self-repair (0.4.7): a helper killed by antivirus/crash is restarted, and a tunnel that stops
             # working (new Wi-Fi, provider change) gets the other connection methods. Discord's proxy port
             # stays the same, so Discord itself is never touched.
-            helper_restarts, health_at, health_failed = [], start, 0
+            helper_restarts, health_at, health_failed, lost = [], start, 0, False
             REASK.clear()
             while True:
                 now = clock()
@@ -420,44 +510,62 @@ async def supervise(autostart=False, ui=None, stop=None):
                     replacement = None
                     if len(helper_restarts) < 3:
                         helper_restarts.append(now)
-                        replacement, found = await find_working_upstream(binary, method)
+                        # Without internet no method can work: wait for it, Discord's port stays the same.
+                        replacement, found, _ = await wait_for_upstream(binary, note, stopped, method)
+                        if replacement is None:
+                            continue  # stopped by the user: handled above
                     if replacement is None:
                         raise RuntimeError('Tünel yardımcısı durdu ve yeniden başlatılamadı. Bir virüs programı '
                                            'onu engelliyor olabilir. D-Tunnel simgesini yeniden açın; '
                                            'olmazsa Sorun raporu gönderin.')
                     upstream, method = replacement, found
+                    note_connected()
                     continue
-                if now - health_at >= 300:
+                if now - health_at >= (HEALTH_RETRY if health_failed else HEALTH_CHECK):
                     # Same read-only check as at start (at most ~20 s while the network is bad).
                     try:
-                        ok = bool(await test_transport())
+                        ok = bool(await unless_stopped(test_transport(), stopped))
                     except Exception:  # e.g. a Wi-Fi login page answering instead of Discord
                         ok = False
+                    if stopped():
+                        continue
                     health_at = now
                     if ok and health_failed:
                         note_connected()
                     health_failed = 0 if ok else health_failed + 1
+                    if ok and lost:
+                        log.info('tunnel connection is back')
+                    lost = lost and not ok
                     if health_failed >= 2:
-                        log.info('tunnel check failed twice; trying the connection methods again')
-                        replacement, found = await find_working_upstream(binary, method)
+                        if not lost:
+                            log.info('tunnel check failed twice; trying the connection methods again')
+                        replacement, found = await unless_stopped(
+                            find_working_upstream(binary, method, lost), stopped) or (None, None)
                         if replacement is not None:
-                            old, upstream, method, health_failed = upstream, replacement, found, 0
+                            old, upstream, method, health_failed, lost = upstream, replacement, found, 0, False
                             _quiet(stop_owned, old)
                             note_connected()
                         else:
                             note('error', 'Tünel şu an bağlanamıyor (internet kesik olabilir)')
-                            health_failed = 1  # check again in 5 minutes
+                            health_failed, lost = 1, True  # check again soon
+                if unreadable and now < read_at:  # stop, helper and connection are still looked after above
+                    await asyncio.sleep(2)
+                    continue
                 try:
                     alive = await asyncio.to_thread(discord_running, root)
-                    unreadable = False
+                    unreadable = unread_long = False
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                     if not unreadable:
                         unread_since = awake
                         log.info('Discord state unreadable (%s); trying again', type(error).__name__)
                     # Both "closed" and "without tunnel" need readings in a row.
                     unreadable, absent, direct = True, None, 0
-                    if awake - unread_since > 60:
-                        raise RuntimeError('Discord durumu uzun süre okunamadı; yalnız kendi tüneli kapanıyor.')
+                    # Not knowing is no reason to end a working tunnel (it was up to 0.5.3).
+                    if awake - unread_since > UNREADABLE_LONG:
+                        if not unread_long:
+                            unread_long = True
+                            log.info('Discord state still unreadable; keeping the tunnel, reading less often')
+                        read_at = clock() + SLOW_READ
                     await asyncio.sleep(2)
                     continue
                 if alive:
@@ -511,11 +619,14 @@ async def supervise(autostart=False, ui=None, stop=None):
                             await asyncio.to_thread(launch_discord, root, port, distribution)
                             note('running', 'Açık — Discord tünelle çalışıyor')
                             launched_at, seen, direct, warned = awake, False, 0, False
-                elif not seen and awake - launched_at >= 90:
-                    raise RuntimeError('Discord açılamadı; yalnız kendi tüneli kapanıyor.')
-                elif seen:
+                else:
                     absent, direct = awake if absent is None else absent, 0
-                    if awake - absent >= 20:
+                    early = launched_at is not None and absent - launched_at < EARLY
+                    if not seen:
+                        # Also needs readings in a row: the first one after an unreadable hour proves nothing.
+                        if awake - launched_at >= 90 and awake - absent >= CLOSED_AFTER:
+                            raise RuntimeError('Discord açılamadı; yalnız kendi tüneli kapanıyor.')
+                    elif awake - absent >= (CLOSED_AFTER_EARLY if early else CLOSED_AFTER):
                         log.info('Discord closed; tunnel stopping')
                         break
                 if now - last >= 10:
