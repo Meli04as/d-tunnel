@@ -60,8 +60,8 @@ class ExistingDiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepted_restart_closes_then_tunnels(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[True, True, False, False, False], ask=True,
-                                  clock=[0, 1, 2, 3, 30])
+            m = lifecycle_patches(stack, running=[True, True] + [False] * 10, ask=True,
+                                  clock=range(0, 1000, 7))
             await app.supervise()
             m['quit_discord'].assert_called_once()
             m['launch_discord'].assert_called_once_with(Path('synthetic/Discord'), 54321, None)
@@ -69,8 +69,8 @@ class ExistingDiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_autostart_switches_without_question(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[True, True, False, False, False], ask=False,
-                                  clock=[0, 1, 2, 3, 30])
+            m = lifecycle_patches(stack, running=[True, True] + [False] * 10, ask=False,
+                                  clock=range(0, 1000, 7))
             await app.supervise(autostart=True)
             m['ask'].assert_not_called()
             m['quit_discord'].assert_called_once()
@@ -113,9 +113,9 @@ class WatchdogTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_proxy_state_never_restarts(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[False, True, True, True, False, False],
-                                  proxied=[None, None, None, None],
-                                  clock=[0, 10, 20, 30, 40, 70])
+            m = lifecycle_patches(stack, running=[False, True, True, True] + [False] * 10,
+                                  proxied=[None] * 10,
+                                  clock=range(0, 1000, 7))
             await app.supervise()
             m['launch_discord'].assert_called_once()
             m['quit_discord'].assert_not_called()
@@ -404,11 +404,11 @@ class BoundedRunTests(unittest.TestCase):
         import time as _t
         async def main():
             loop = asyncio.get_running_loop()
-            loop.run_in_executor(None, _t.sleep, 30)  # a helper that never finishes in time
+            loop.run_in_executor(None, _t.sleep, 8)  # a helper that never finishes in time
             return 'done'
         start = _t.monotonic()
         self.assertEqual(app.run_bounded(main()), 'done')
-        self.assertLess(_t.monotonic() - start, 10)
+        self.assertLess(_t.monotonic() - start, 6)
 
 
 class DockHideTests(unittest.TestCase):
@@ -452,15 +452,15 @@ class DockPatchTests(unittest.TestCase):
 class ProxyDetectionTests(unittest.TestCase):
     def test_proxy_states(self):
         arg = ps.proxy_argument(5000)
-        with patch('platform_support.discord_main_processes', return_value=[(1, 'Discord.exe ' + arg)]):
+        with patch('platform_support._discord_mains', return_value=[(1, 'Discord.exe ' + arg, 'x/app-1/Discord.exe')]):
             self.assertTrue(ps.discord_proxied(Path('x'), 5000))
-        with patch('platform_support.discord_main_processes', return_value=[(1, 'Discord.exe')]):
+        with patch('platform_support._discord_mains', return_value=[(1, 'Discord.exe', 'x/app-1/Discord.exe')]):
             self.assertFalse(ps.discord_proxied(Path('x'), 5000))
-        with patch('platform_support.discord_main_processes', return_value=[(1, 'Discord.exe ' + ps.proxy_argument(5001))]):
+        with patch('platform_support._discord_mains', return_value=[(1, 'Discord.exe ' + ps.proxy_argument(5001), 'x/app-1/Discord.exe')]):
             self.assertFalse(ps.discord_proxied(Path('x'), 5000))
-        with patch('platform_support.discord_main_processes', return_value=[(1, None)]):
+        with patch('platform_support._discord_mains', return_value=[(1, None, 'x/app-1/Discord.exe')]):
             self.assertIsNone(ps.discord_proxied(Path('x'), 5000))
-        with patch('platform_support.discord_main_processes', return_value=[]):
+        with patch('platform_support._discord_mains', return_value=[]):
             self.assertIsNone(ps.discord_proxied(Path('x'), 5000))
 
     def test_headless_never_asks_or_kills(self):

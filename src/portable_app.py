@@ -22,13 +22,14 @@ from pathlib import Path
 
 import bridge
 import error_report
+import helper_guard
 from bridge import Bridge
 from client_identity import valid_https_destination, verified_discord_connection
 from endpoint_policy import allowed_target
 from tls_trust import bundled_cafile, trusted_context
 from platform_support import (LOOPBACK, WINDOWS, ask, bundled_byedpi, byedpi_path, child_environment,
                               desktop_dir, discord_proxied, discord_root, discord_running, launch_discord,
-                              listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root, OLD_STATE_NAME)
+                              listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root, OLD_STATE_NAME, SEEN)
 from integration import (promote_tray_icon, autostart_enabled, disable_autostart, enable_autostart, register_uninstall,
                          suppress_discord_autostart, unregister_uninstall)
 from report import build_report, log, redact, setup_logging
@@ -36,7 +37,7 @@ import tray as tray_module
 import updater
 from tray import Tray
 
-VERSION = '0.5.3'
+VERSION = '0.5.4'
 clock = time.monotonic
 PRESETS = [('-s', '2', '--tlsrec', '1+s'),
            ('--split', '1', '--disorder', '3+s', '--mod-http=h,d', '--auto=torst', '--tlsrec', '1+s')]
@@ -114,6 +115,9 @@ def free_port():
         return sock.getsockname()[1]
 
 
+GUARDS = {}  # helper process -> its guard (ends the helper if this app dies without cleaning up)
+
+
 def stop_owned(child):
     if child.poll() is None:
         child.terminate()
@@ -122,6 +126,16 @@ def stop_owned(child):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=3)
+    guard = GUARDS.pop(child, None)
+    if guard is not None:
+        _quiet(guard.release)
+
+
+def stop_orphan_helpers(binary):
+    """macOS: helpers left behind when an older version was ended from outside (up to 0.5.3)."""
+    count = helper_guard.stop_orphans(binary, state_root() / 'onceki-surumler.noindex', PRESETS)
+    if count:
+        log.info('stopped %d leftover tunnel helper(s) of an app that is gone', count)
 
 
 async def start_owned_upstream(binary, preset):
@@ -129,6 +143,9 @@ async def start_owned_upstream(binary, preset):
     child = subprocess.Popen([str(binary), '-i', '127.0.0.1', '-p', str(port), *preset],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              creationflags=0x08000000 if WINDOWS else 0)
+    guard = _quiet(helper_guard.attach, child, binary)  # without it the tunnel still works
+    if guard is not None:
+        GUARDS[child] = guard
     try:
         for _ in range(20):
             if child.poll() is not None:
@@ -194,16 +211,24 @@ def status_write(folder, state, **fields):
 
 CURRENT = {'port': None, 'loop': None}  # tunnel port/loop while running (for the tunnel browsers)
 SETTINGS_LOCK = threading.Lock()
+DIRECT_READS = 5  # certain readings in a row (about half a minute) before Discord counts as untunnelled
 REASK = threading.Event()  # icon clicked again: the "Discord without tunnel" question may come back
 FULL_DISK_HELP = ("Sistem Ayarları > Gizlilik ve Güvenlik > Tam Disk Erişimi'ni açın. Listede D-Tunnel zaten "
                   "varsa anahtarını açıp kapatmak yetmez (eski sürüme aittir): D-Tunnel'ı seçip - ile silin, "
-                  "sonra + ile Uygulamalar'dan yeniden ekleyin. Her D-Tunnel güncellemesinden sonra bu gerekir. "
+                  "sonra + ile Uygulamalar'dan yeniden ekleyin. Bir güncellemeden sonra izin düşerse aynısını yapın. "
                   "Ardından D-Tunnel'ı kapatıp yeniden açın.\n\nAyarlar sayfası açılsın mı?")
+UNTUNNELED_STATUS = 'Discord tünelsiz açık (düzeltmek için Tüneli durdur, sonra Tüneli başlat)'
 UNTUNNELED_QUESTION = ("Discord tünelsiz açıldı (büyük ihtimalle kendini güncelleyip yeniden başlattı). "
                        "Tünelsiz Discord bağlanamayabilir.\n\n"
                        "Discord'u tünelle yeniden açayım mı?\n\n"
                        "Sesli görüşmedeysen birkaç saniye kesilir. İstersen 'Hayır' de; sonra D-Tunnel "
                        "simgesine yeniden basınca tekrar sorarım.")
+
+
+# The clock also counts the time the computer sleeps (Windows: QueryPerformanceCounter). One pass of the watch
+# loop therefore adds at most this much to a wait that ends the tunnel: a little more than a slow pass takes, so
+# "Discord closed" (20 s) needs at least 3 readings in a row and "unreadable" (60 s) at least 7.
+MAX_STEP = 10
 
 
 def ask_in_background(message):
@@ -328,6 +353,8 @@ async def supervise(autostart=False, ui=None, stop=None):
                 raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
         else:
             distribution = None
+        if not WINDOWS:
+            await asyncio.to_thread(_quiet, stop_orphan_helpers, bundled_byedpi())
         upstream = None
         proxy = OwnedBridge()
         server = None
@@ -344,12 +371,23 @@ async def supervise(autostart=False, ui=None, stop=None):
             await asyncio.to_thread(launch_discord, root, port, distribution)
             log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
             note('running', 'Açık — Discord tünelle çalışıyor')
-            start, absent, seen, unknown, last = clock(), None, False, None, 0
+            start, absent, seen, last = clock(), None, False, 0
+            awake, previous = 0, start  # time spent awake since the start
+            launched_at, unreadable, unread_since = 0, False, 0
             checked, direct = 0, 0
+            seen_text, seen_lines = None, 0
             # Discord found without the tunnel (e.g. it restarted itself for an update): never close it
             # on our own (0.4.5 did, which dropped friends from voice in a loop). Ask once; "Hayır" is final
-            # until the user clicks the D-Tunnel icon again.
-            question, declined, asked_at, warned = None, False, -1e9, False
+            # until the user clicks the D-Tunnel icon again. 0.5.4: one question per session, whatever the answer;
+            # after that only the status text says it, and the icon brings the question back.
+            question, asked, warned = None, False, False
+
+            def note_connected():
+                # A working connection does not mean that Discord uses it.
+                if warned:
+                    note('error', UNTUNNELED_STATUS)
+                else:
+                    note('running', 'Açık — Discord tünelle çalışıyor')
             # Self-repair (0.4.7): a helper killed by antivirus/crash is restarted, and a tunnel that stops
             # working (new Wi-Fi, provider change) gets the other connection methods. Discord's proxy port
             # stays the same, so Discord itself is never touched.
@@ -357,6 +395,7 @@ async def supervise(autostart=False, ui=None, stop=None):
             REASK.clear()
             while True:
                 now = clock()
+                awake, previous = awake + min(now - previous, MAX_STEP), now
                 if stop is not None and stop.is_set():
                     keep = getattr(stop, 'keep_discord', False)
                     log.info('user stopped the tunnel (keep Discord open: %s)', keep)
@@ -367,6 +406,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                 if upstream.poll() is not None:
                     helper_restarts = [t for t in helper_restarts if now - t < 600]
                     log.info('tunnel helper exited (code %s); restarting it', upstream.poll())
+                    _quiet(stop_owned, upstream)  # already dead: only lets its guard go
                     replacement = None
                     if len(helper_restarts) < 3:
                         helper_restarts.append(now)
@@ -384,8 +424,8 @@ async def supervise(autostart=False, ui=None, stop=None):
                     except Exception:  # e.g. a Wi-Fi login page answering instead of Discord
                         ok = False
                     health_at = now
-                    if ok and health_failed and not warned:
-                        note('running', 'Açık — Discord tünelle çalışıyor')
+                    if ok and health_failed:
+                        note_connected()
                     health_failed = 0 if ok else health_failed + 1
                     if health_failed >= 2:
                         log.info('tunnel check failed twice; trying the connection methods again')
@@ -393,16 +433,19 @@ async def supervise(autostart=False, ui=None, stop=None):
                         if replacement is not None:
                             old, upstream, method, health_failed = upstream, replacement, found, 0
                             _quiet(stop_owned, old)
-                            note('running', 'Açık — Discord tünelle çalışıyor')
+                            note_connected()
                         else:
                             note('error', 'Tünel şu an bağlanamıyor (internet kesik olabilir)')
                             health_failed = 1  # check again in 5 minutes
                 try:
                     alive = await asyncio.to_thread(discord_running, root)
-                    unknown = None
-                except (OSError, RuntimeError, subprocess.TimeoutExpired):
-                    unknown = unknown or now
-                    if now - unknown > 60:
+                    unreadable = False
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    if not unreadable:
+                        unread_since = awake
+                        log.info('Discord state unreadable (%s); trying again', type(error).__name__)
+                    unreadable = True
+                    if awake - unread_since > 60:
                         raise RuntimeError('Discord durumu uzun süre okunamadı; yalnız kendi tüneli kapanıyor.')
                     await asyncio.sleep(2)
                     continue
@@ -410,29 +453,44 @@ async def supervise(autostart=False, ui=None, stop=None):
                     if not seen:
                         _quiet(suppress_discord_autostart)
                     seen, absent = True, None
-                    if REASK.is_set() and question is None:
-                        REASK.clear()
-                        declined, asked_at = False, -1e9
                     if now - checked >= 6:
                         checked = now
                         proxied = await asyncio.to_thread(_proxied_or_none, root, port)
                         direct = direct + 1 if proxied is False else 0
+                        mixed = proxied is None and SEEN['mixed']
+                        if SEEN['text'] != seen_text and seen_lines < 40:
+                            seen_text, seen_lines = SEEN['text'], seen_lines + 1
+                            log.info('Discord processes: %s', seen_text)
                         if proxied and warned:
                             warned = False
                             note('running', 'Açık — Discord tünelle çalışıyor')
-                        if direct >= 2 and not warned:
+                        if direct >= DIRECT_READS and not warned:
                             warned = True
                             log.info('Discord running without tunnel')
-                            note('error', 'Discord tünelsiz açık')
-                        if direct >= 2 and question is None and not declined and now - asked_at >= 600:
-                            asked_at = now
+                            note('error', UNTUNNELED_STATUS)
+                        wanted = REASK.is_set()  # the user clicked the icon: ask again if there is a reason
+                        if wanted and question is None:
+                            REASK.clear()
+                        if question is None and ((direct >= DIRECT_READS and not asked) or
+                                                 (wanted and (proxied is False or mixed))):
+                            asked = True
+                            log.info('asking about Discord without tunnel (icon clicked: %s)', wanted)
                             question = ask_in_background(UNTUNNELED_QUESTION)
                     if question is not None and 'yes' in question:
-                        yes, question = question['yes'], None
+                        yes = question['yes']
+                        state = await asyncio.to_thread(_proxied_or_none, root, port) if yes else None
+                        if yes and state is None and SEEN['text'] == 'unreadable' and question.get('tries', 0) < 5:
+                            question['tries'] = question.get('tries', 0) + 1  # the answer counts; read again
+                            await asyncio.sleep(2)
+                            continue
+                        question = None
+                        REASK.clear()  # an icon click while the window was open is answered by this answer
                         if not yes:
-                            declined = True
                             log.info('user kept Discord without tunnel')
-                        elif await asyncio.to_thread(_proxied_or_none, root, port) is False:
+                        elif state is not False and not SEEN['mixed']:
+                            # The window may have been open for hours; Discord is fine by now.
+                            log.info('user agreed, but nothing to repair (%s)', SEEN['text'])
+                        else:
                             distribution = await asyncio.to_thread(running_distribution, root)
                             log.info('user agreed; restarting Discord through tunnel%s',
                                      ' (2.0)' if distribution else '')
@@ -442,12 +500,12 @@ async def supervise(autostart=False, ui=None, stop=None):
                                                    "D-Tunnel simgesinden yeniden açın.")
                             await asyncio.to_thread(launch_discord, root, port, distribution)
                             note('running', 'Açık — Discord tünelle çalışıyor')
-                            start, seen, direct, warned = clock(), False, 0, False
-                elif not seen and now - start >= 90:
+                            launched_at, seen, direct, warned = awake, False, 0, False
+                elif not seen and awake - launched_at >= 90:
                     raise RuntimeError('Discord açılamadı; yalnız kendi tüneli kapanıyor.')
                 elif seen:
-                    absent = absent or now
-                    if now - absent >= 20:
+                    absent = awake if absent is None else absent
+                    if awake - absent >= 20:
                         log.info('Discord closed; tunnel stopping')
                         break
                 if now - last >= 10:
@@ -980,6 +1038,8 @@ def install(update=False, dmg_mount=None):
             if app.exists() and not (owned or is_our_bundle(app)):
                 raise RuntimeError('Aynı adlı uygulama var; üzerine yazılmadı.')
             app.parent.mkdir(parents=True, exist_ok=True)
+            # Before the old bundle moves away and old backups are pruned: afterwards they cannot be identified.
+            _quiet(stop_orphan_helpers, app / helper_guard.BUNDLED)
             try:
                 copy_mac_bundle(source_app, app, True, folder / 'onceki-surumler.noindex')
             except BaseException:
@@ -1061,7 +1121,8 @@ def uninstall(from_tray=False):
         _quiet(unregister_uninstall)
         names = [EXE_NAME, OLD_EXE_NAME, 'installation.json', 'status.json', 'status.tmp', 'tunnel.log',
                  'tunnel.log.1', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'istek-ac.alindi',
-                 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp', 'neler-yeni.html', EXE_NAME + '.new',
+                 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp', 'neler-yeni.html', 'hata-raporu.json',
+                 'tunnel.log.eski', EXE_NAME + '.new',
                  OLD_EXE_NAME + '.new', 'onceki-surumler\\' + OLD_EXE_NAME]
         # Runs after this process exits (files are unlocked then). Only named files; the folder
         # is removed only if empty, so a kept autostart backup survives.
@@ -1086,24 +1147,44 @@ def uninstall(from_tray=False):
     else:
         data = data or old_data
         app = Path(data['app']) if data and data.get('app') else Path.home() / 'Applications' / APP_NAME
+        _quiet(stop_orphan_helpers, app / helper_guard.BUNDLED)
         if data is not None and app.exists() and not app.is_symlink():
             _quiet(_trash, app)
         for item in folders:
             for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
-                         'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt', 'ayarlar.json',
-                         'ayarlar.tmp', 'neler-yeni.html'):
+                         'tunnel.log.eski', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt',
+                         'istek-ac.alindi', 'istek-kapat.alindi', 'ayarlar.json', 'ayarlar.tmp',
+                         'neler-yeni.html', 'hata-raporu.json', 'discord-dock.txt', 'dock-gizle.js'):
                 try:
                     (item / name).unlink()
                 except OSError:
                     pass
+            backups = item / 'onceki-surumler.noindex'  # kept old versions of the app: to the Trash as well
+            if backups.is_dir() and not backups.is_symlink():
+                _quiet(_trash, backups)
             updates = item / 'guncelleme'
             if updates.is_dir():
                 if (updates / 'mnt').is_dir():
                     _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
                            capture_output=True, timeout=60)
                 _quiet(shutil.rmtree, updates)
+            remove_status_and_empty_folder(item)
     show('D-Tunnel kaldırıldı.' + ('' if WINDOWS else ' Uygulama Çöp Sepeti\'ne taşındı.'))
     return True
+
+
+def remove_status_and_empty_folder(folder):
+    """macOS uninstall. From the menu it runs once more after the tunnel closed, which writes status.json again.
+    A folder that still holds user data (the tunnel browser's profile) stays."""
+    for name in ('status.json', 'status.tmp'):
+        try:
+            (folder / name).unlink()
+        except OSError:
+            pass
+    try:
+        folder.rmdir()  # only succeeds when it is empty
+    except OSError:
+        pass
 
 
 def _trash(path):
@@ -1148,6 +1229,7 @@ def problem_report():
                         ('discord_running', lambda: discord_running(discord_root())),
                         ('discord_tunnelled', lambda: discord_proxied(discord_root(), CURRENT['port'])
                          if CURRENT['port'] else 'tünel kapalı'),
+                        ('discord_processes', lambda: SEEN['text']),  # what the line above was based on
                         ('discord_layout', lambda: discord_layout(discord_root())),
                         ('discord_update_errors', discord_update_errors),
                         ('self_test', lambda: self_test()['offline_self_test'])):
@@ -1249,6 +1331,7 @@ def run_app(autostart=False):
 
     def do_uninstall():
         if uninstall(from_tray=True):
+            app['uninstalled'] = True
             app['exit'] = True; end_tunnel(False); wake.set()
 
     def start_tunnel():
@@ -1580,6 +1663,8 @@ def run_app(autostart=False):
                 wake.set()  # dock setting changed: start again so Discord loads with it
             if natural:
                 break  # Discord closed: the app closes with it, as before
+        if app.get('uninstalled') and not WINDOWS:  # Windows: the clean-up script runs after we exit
+            remove_status_and_empty_folder(folder)
     ui.run(worker)
     # Leftover daemon threads (a slow process query) must not keep a closed app in memory.
     if getattr(sys, 'frozen', False):

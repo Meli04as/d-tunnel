@@ -122,17 +122,73 @@ class MacV020Tests(unittest.TestCase):
 
     def test_uninstall_trashes_app_removes_agent_and_state_only(self):
         self.seed_installed()
+        for name in ('hata-raporu.json', 'discord-dock.txt', 'dock-gizle.js', 'tunnel.log.eski'):
+            (app.state_root() / name).write_text('x')
+        for name in ('onceki-surumler.noindex', 'tarayici-profili'):  # the browser profile is user data: kept
+            (app.state_root() / name).mkdir()
         keep = self.home / 'Applications/Other.app'
         keep.mkdir(parents=True)
         trashed = []
         with patch('portable_app.ask', return_value=True), patch('portable_app._trash', side_effect=trashed.append), \
                 patch('portable_app.show'), patch('portable_app.quit_discord') as quit_:
             self.assertTrue(app.uninstall())
-        self.assertEqual([p.name for p in trashed], ['D-Tunnel.app'])
+        self.assertEqual([p.name for p in trashed], ['D-Tunnel.app', 'onceki-surumler.noindex'])
+        self.assertEqual([p.name for p in app.state_root().iterdir()
+                          if p.name not in ('onceki-surumler.noindex', 'tarayici-profili')], [])
         self.assertFalse(self.agent().exists())
         self.assertFalse((app.state_root() / 'installation.json').exists())
         self.assertTrue(keep.exists() and self.discord.exists())
         quit_.assert_not_called()
+
+    def test_install_and_uninstall_stop_leftover_helpers_first(self):
+        # Before the old bundle moves: afterwards its helper cannot be identified any more.
+        helper = self.home / 'Applications/D-Tunnel.app' / app.helper_guard.BUNDLED
+        steps, copy = [], app.copy_mac_bundle
+        with patch('portable_app.stop_orphan_helpers', side_effect=lambda path: steps.append(path)), \
+                patch('portable_app.copy_mac_bundle', side_effect=lambda *a: (steps.append('copy'), copy(*a))):
+            self.install([False, False])
+            self.assertEqual(steps, [helper, 'copy'])
+            steps.clear()
+            with patch('portable_app.ask', return_value=True), patch('portable_app.show'), \
+                    patch('portable_app._trash', side_effect=lambda path: steps.append(path.name)):
+                app.uninstall()
+        self.assertEqual(steps, [helper, 'D-Tunnel.app'])
+
+    def test_uninstall_from_the_menu_leaves_no_folder(self):
+        for browser_profile in (False, True):
+            with self.subTest(browser_profile=browser_profile):
+                folder = app.state_root()
+                folder.mkdir(parents=True)
+                app.write_marker(folder / 'installation.json')
+                if browser_profile:
+                    (folder / 'tarayici-profili').mkdir()
+                actions = {}
+
+                class FakeTray:
+                    state = text = ''
+
+                    def __init__(self, version, menu, *_):
+                        actions.update(menu)
+
+                    def set(self, *_): pass
+
+                    def notify(self, *_): pass
+
+                    def run(self, worker): worker()
+
+                async def tunnel(autostart, ui, stop):
+                    app.status_write(folder, 'running')
+                    actions['uninstall']()  # the menu item, while the tunnel runs
+                    self.assertTrue(stop.is_set())
+                    app.status_write(folder, 'closed')  # what supervise() does last
+                with patch('portable_app.Tray', FakeTray), patch('portable_app.supervise', tunnel), \
+                        patch('portable_app.error_report.init'), patch('portable_app.error_report.install_hooks'), \
+                        patch('portable_app.threading.Thread'), patch('portable_app.restore_dock_patch'), \
+                        patch('portable_app.installed_browsers', return_value=[]), \
+                        patch('portable_app.ask', return_value=True), patch('portable_app.show'):
+                    app.run_app()
+                self.assertEqual([p.name for p in folder.iterdir()] if folder.exists() else None,
+                                 ['tarayici-profili'] if browser_profile else None)
 
     def test_uninstall_declined_changes_nothing(self):
         self.seed_installed()

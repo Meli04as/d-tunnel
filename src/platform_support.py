@@ -413,6 +413,11 @@ def proxy_argument(port):
 
 def discord_main_processes(root):
     """Main (non-helper) official Discord processes as [(pid, command line or None)]."""
+    return [(pid, line) for pid, line, _ in _discord_mains(root)]
+
+
+def _discord_mains(root):
+    """As above, with the program path."""
     found = []
     if WINDOWS:
         rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe'\" | "
@@ -425,7 +430,7 @@ def discord_main_processes(root):
                 continue
             if line is not None and '--type=' in line:
                 continue
-            found.append((int(row['ProcessId']), line))
+            found.append((int(row['ProcessId']), line, path))
         return found
     result = run(['/usr/bin/pgrep', '-f', r'/Discord[.]app/Contents/MacOS/Discord'])
     if result.returncode not in (0, 1):
@@ -437,16 +442,45 @@ def discord_main_processes(root):
         if not path or Path(path).name != 'Discord' or not owned_discord(root, path):
             continue
         line = run(['/bin/ps', '-ww', '-o', 'command=', '-p', pid])
-        found.append((int(pid), line.stdout.strip() if line.returncode == 0 else None))
+        found.append((int(pid), line.stdout.strip() if line.returncode == 0 else None, path))
     return found
 
 
+# What the last discord_proxied() saw, for the log: kinds and switch names only, no paths, pids or values.
+SEEN = {'text': '', 'mixed': False}
+_SWITCHES = ('--url', '--processStart', '--process-start-args', '--distribution', '--start-minimized',
+             '--squirrel-firstrun')
+
+
+def _discord_kind(path):
+    """'app' / 'phoenix': the client itself (per-version folder). 'root': the starter next to those folders."""
+    for part in reversed(re.split(r'[\\/]+', str(path))[:-1]):
+        if part.lower().startswith(('app-', 'phoenix-')):
+            return part.lower().split('-')[0]
+    return 'root'
+
+
 def discord_proxied(root, port):
-    """True: every main Discord uses our tunnel. False: one runs without it. None: unknown/absent."""
-    mains = discord_main_processes(root)
-    if not mains or any(line is None for _, line in mains):
+    """True: Discord uses our tunnel. False: it certainly runs without it. None: absent or uncertain.
+
+    Up to 0.5.3 every main process had to carry our setting, so a second Discord.exe next to the tunnelled one
+    (Discord's starter, or a copy that hands over to the running one) looked like "Discord without tunnel".
+    The starter is not a client, and a tunnelled client next to another one is uncertain, not "without"."""
+    SEEN.update(text='unreadable', mixed=False)  # stays so when the query fails
+    mains = [(_discord_kind(path), line) for _, line, path in _discord_mains(root)]
+    states = []
+    for kind, line in mains:
+        state = ('unreadable' if line is None else 'tunnel' if re.search(re.escape(proxy_argument(port)) + r'(?!\d)', line)
+                 else 'other-port' if '--proxy-server=' in line else 'none')
+        states.append((kind, state, ''.join(' ' + name for name in _SWITCHES if line and name in line)))
+    clients = [state for kind, state, _ in states if kind != 'root']
+    if not clients and not WINDOWS:  # a Mac Discord that never updated itself runs from /Applications
+        clients = [state for _, state, _ in states]
+    SEEN['text'] = ', '.join(sorted(kind + ':' + state + switches for kind, state, switches in states)) or 'no client'
+    SEEN['mixed'] = 'tunnel' in clients and len(set(clients)) > 1
+    if not clients or 'unreadable' in clients or SEEN['mixed']:
         return None
-    return all(proxy_argument(port) in line for _, line in mains)
+    return clients[0] == 'tunnel'
 
 
 def quit_discord(root, timeout=20):

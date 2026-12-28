@@ -4,6 +4,7 @@ Only synthetic data: the signing key is the public RFC 8032 test vector, never a
 import hashlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -317,9 +318,15 @@ class ClearDownloads(unittest.TestCase):
 
 
 class ReadmeDownloadLinks(unittest.TestCase):
-    def test_download_buttons_point_at_this_version(self):
-        readme = (Path(__file__).resolve().parents[1] / 'README.md').read_text(encoding='utf-8')
-        v = app.VERSION
+    def test_download_buttons_point_at_the_newest_released_version(self):
+        # The source may be ahead of the last release; a button to an unreleased version would be a dead link.
+        root = Path(__file__).resolve().parents[1]
+        readme = (root / 'README.md').read_text(encoding='utf-8')
+        changelog = (root / 'CHANGELOG.md').read_text(encoding='utf-8')
+        v = re.search(r'^## \[([\d.]+)\] - \d{4}-\d\d-\d\d$', changelog, re.M).group(1)
+        if v != app.VERSION:
+            self.assertIn('\n## ' + app.VERSION + ' - not released yet\n', changelog)
+        self.assertEqual(set(re.findall(r'/releases/download/v([\d.]+)/', readme)), {v})
         for name in ('DTunnel-Setup-' + v + '.exe', 'DTunnel-Mac-' + v + '.dmg'):
             self.assertIn('/releases/download/v' + v + '/' + name, readme)
         self.assertIn('Version ' + v + ' ', readme)

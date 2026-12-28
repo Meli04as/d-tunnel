@@ -3,6 +3,30 @@
 All notable changes. The app shows the same notes in Turkish on its *Neler yeni* page
 ([`src/surum_notlari.json`](src/surum_notlari.json)). Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.4 - not released yet
+
+In the source code only; the latest download is 0.5.3.
+
+### Fixed
+- macOS: the tunnel helper (ByeDPI) no longer stays behind when the app is ended from outside ("Quit & Reopen"
+  after a permission change, logout, Force Quit, a crash). A small guard ends it together with the app, and helpers
+  left behind by older versions are stopped at the next start. Only the app's own helper is ever touched.
+- Windows: the helper now sits in a job object that Windows closes together with the app.
+- No more false "Discord without tunnel" alarm when Discord's starter or a second copy runs next to the tunnelled
+  Discord. An uncertain reading no longer counts as "without tunnel", and a certain one must last about half a minute.
+- The question about it is asked at most once per session. The status line in the menu keeps showing the state, and a
+  click on the D-Tunnel icon brings the question back. A late "Yes" no longer restarts a Discord that is fine.
+- The tunnel no longer closes after the computer wakes up because of one failed reading before or during sleep,
+  or because Discord happened to be restarting on both sides of it.
+- The event log now notes which kinds of Discord processes were seen (kind and switch names only, no personal data).
+- The status text no longer says "tunnelled" after a connection repair while Discord runs without the tunnel.
+- macOS uninstall also moves the kept old versions of the app to the Trash and removes its small leftover files and
+  the empty folder.
+
+### Changed
+- macOS: releases are signed with a fixed certificate. Full Disk Access (only used by *Hide from Dock*) can drop once
+  more with this update; it is expected to stay from the next update on (not verified yet).
+
 ## [0.5.3] - 2026-12-13
 
 ### Fixed
