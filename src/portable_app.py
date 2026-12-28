@@ -444,7 +444,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                     if not unreadable:
                         unread_since = awake
                         log.info('Discord state unreadable (%s); trying again', type(error).__name__)
-                    unreadable = True
+                    unreadable, absent = True, None  # "closed" needs readings in a row
                     if awake - unread_since > 60:
                         raise RuntimeError('Discord durumu uzun süre okunamadı; yalnız kendi tüneli kapanıyor.')
                     await asyncio.sleep(2)
@@ -457,7 +457,6 @@ async def supervise(autostart=False, ui=None, stop=None):
                         checked = now
                         proxied = await asyncio.to_thread(_proxied_or_none, root, port)
                         direct = direct + 1 if proxied is False else 0
-                        mixed = proxied is None and SEEN['mixed']
                         if SEEN['text'] != seen_text and seen_lines < 40:
                             seen_text, seen_lines = SEEN['text'], seen_lines + 1
                             log.info('Discord processes: %s', seen_text)
@@ -468,12 +467,12 @@ async def supervise(autostart=False, ui=None, stop=None):
                             warned = True
                             log.info('Discord running without tunnel')
                             note('error', UNTUNNELED_STATUS)
-                        wanted = REASK.is_set()  # the user clicked the icon: ask again if there is a reason
-                        if wanted and question is None:
+                        wanted = REASK.is_set()  # the user clicked the icon: ask again, but only if it is certain
+                        if wanted and question is None and proxied is not False:
                             REASK.clear()
-                        if question is None and ((direct >= DIRECT_READS and not asked) or
-                                                 (wanted and (proxied is False or mixed))):
+                        if question is None and direct >= DIRECT_READS and (wanted or not asked):
                             asked = True
+                            REASK.clear()
                             log.info('asking about Discord without tunnel (icon clicked: %s)', wanted)
                             question = ask_in_background(UNTUNNELED_QUESTION)
                     if question is not None and 'yes' in question:
@@ -487,7 +486,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                         REASK.clear()  # an icon click while the window was open is answered by this answer
                         if not yes:
                             log.info('user kept Discord without tunnel')
-                        elif state is not False and not SEEN['mixed']:
+                        elif state is not False:
                             # The window may have been open for hours; Discord is fine by now.
                             log.info('user agreed, but nothing to repair (%s)', SEEN['text'])
                         else:
@@ -646,7 +645,7 @@ def remove_shortcut(path, target):
 # install over an old one can find, close, move and clean up everything of the old install.
 PRODUCT, OLD_PRODUCT = 'DTunnel', 'DiscordTunnelPilot'
 EXE_NAME, OLD_EXE_NAME = 'DTunnel.exe', 'DiscordTunnel.exe'
-MAC_EXE_NAMES = ('DTunnel', 'DiscordTunnelPilot', 'DiscordTunnel')
+MAC_EXE_NAMES = helper_guard.APP_PROGRAMS
 
 
 def old_state_root():
@@ -1149,7 +1148,12 @@ def uninstall(from_tray=False):
         app = Path(data['app']) if data and data.get('app') else Path.home() / 'Applications' / APP_NAME
         _quiet(stop_orphan_helpers, app / helper_guard.BUNDLED)
         if data is not None and app.exists() and not app.is_symlink():
-            _quiet(_trash, app)
+            try:
+                _trash(app)
+            except Exception as error:  # keep the marker, so uninstalling can be tried again
+                log.info('uninstall: app not moved to the Trash (%s)', type(error).__name__)
+                raise RuntimeError("D-Tunnel Çöp Sepeti'ne taşınamadı; kaldırma tamamlanmadı. Yeniden deneyin ya da "
+                                   "D-Tunnel'ı kapatıp Uygulamalar klasöründen Çöp Sepeti'ne sürükleyin.") from None
         for item in folders:
             for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
                          'tunnel.log.eski', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt',

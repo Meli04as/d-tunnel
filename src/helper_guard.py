@@ -103,6 +103,7 @@ def attach(child, binary):
 
 
 BUNDLED = 'Contents/Frameworks/byedpi/ciadpi'
+APP_PROGRAMS = ('DTunnel', 'DiscordTunnelPilot', 'DiscordTunnel')  # our program inside the bundle, by age
 
 
 def _ours(path, binary, backup_dir):
@@ -115,7 +116,8 @@ def _ours(path, binary, backup_dir):
             return True
         # Kept old versions are named 'D-Tunnel.app.previous-…' (see copy_mac_bundle, retire_other_copies).
         return (backup_dir is not None and '.app.previous-' in path.parents[3].name
-                and path.parents[4] == Path(backup_dir).resolve())
+                and path.parents[4] == Path(backup_dir).resolve()
+                and any((path.parents[3] / 'Contents/MacOS' / name).is_file() for name in APP_PROGRAMS))
     except (OSError, IndexError):
         return False
 

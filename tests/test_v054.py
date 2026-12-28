@@ -147,6 +147,8 @@ class MacHelperTests(unittest.TestCase):
 
     def test_leftovers_of_installed_and_older_copies_are_stopped(self):
         old = self.copy('onceki-surumler.noindex/D-Tunnel.app.previous-.DTunnel-install-ab12cd34/' + hg.BUNDLED)
+        (old.parents[3] / 'Contents/MacOS').mkdir()
+        (old.parents[3] / 'Contents/MacOS/DTunnel').write_text('x')
         pids = [self.orphan(self.binary, *self.ours()), self.orphan(old, *self.ours())]
         find = lambda: hg.find_orphans(self.binary, self.backups, app.PRESETS)
         self.assertEqual(sorted(find()), sorted(pids))
@@ -161,9 +163,10 @@ class MacHelperTests(unittest.TestCase):
 
     def test_only_our_own_orphans_are_found(self):
         foreign = self.orphan(self.copy('SplitWire-Turkey.app/' + hg.BUNDLED), *self.ours())
+        unknown = self.orphan(self.copy('onceki-surumler.noindex/Other.app.previous-1/' + hg.BUNDLED), *self.ours())
         by_hand = self.orphan(self.binary, '-i', LOOPBACK, '-p', str(app.free_port()), '--split', '9')
         process, in_use = self.fake_app('wait')  # its app is still running
-        self.assertTrue(all(alive(pid) for pid in (foreign, by_hand, in_use)))
+        self.assertTrue(all(alive(pid) for pid in (foreign, unknown, by_hand, in_use)))
         self.assertEqual(hg.find_orphans(self.binary, self.backups, app.PRESETS), [])
 
     def test_clean_up_is_inert_in_tests(self):

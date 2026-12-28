@@ -447,7 +447,7 @@ def _discord_mains(root):
 
 
 # What the last discord_proxied() saw, for the log: kinds and switch names only, no paths, pids or values.
-SEEN = {'text': '', 'mixed': False}
+SEEN = {'text': ''}
 _SWITCHES = ('--url', '--processStart', '--process-start-args', '--distribution', '--start-minimized',
              '--squirrel-firstrun')
 
@@ -466,7 +466,7 @@ def discord_proxied(root, port):
     Up to 0.5.3 every main process had to carry our setting, so a second Discord.exe next to the tunnelled one
     (Discord's starter, or a copy that hands over to the running one) looked like "Discord without tunnel".
     The starter is not a client, and a tunnelled client next to another one is uncertain, not "without"."""
-    SEEN.update(text='unreadable', mixed=False)  # stays so when the query fails
+    SEEN['text'] = 'unreadable'  # stays so when the query fails
     mains = [(_discord_kind(path), line) for _, line, path in _discord_mains(root)]
     states = []
     for kind, line in mains:
@@ -477,8 +477,7 @@ def discord_proxied(root, port):
     if not clients and not WINDOWS:  # a Mac Discord that never updated itself runs from /Applications
         clients = [state for _, state, _ in states]
     SEEN['text'] = ', '.join(sorted(kind + ':' + state + switches for kind, state, switches in states)) or 'no client'
-    SEEN['mixed'] = 'tunnel' in clients and len(set(clients)) > 1
-    if not clients or 'unreadable' in clients or SEEN['mixed']:
+    if not clients or 'unreadable' in clients or ('tunnel' in clients and len(set(clients)) > 1):
         return None
     return clients[0] == 'tunnel'
 

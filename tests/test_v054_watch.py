@@ -53,10 +53,9 @@ class DiscordStateTests(unittest.TestCase):
 
     def test_failed_query_leaves_no_old_result(self):
         self.state(TUNNELLED, PLAIN)
-        self.assertTrue(ps.SEEN['mixed'])
         with patch.object(ps, '_discord_mains', side_effect=RuntimeError), self.assertRaises(RuntimeError):
             ps.discord_proxied(Path('x'), 54321)
-        self.assertEqual(ps.SEEN, {'text': 'unreadable', 'mixed': False})
+        self.assertEqual(ps.SEEN, {'text': 'unreadable'})
 
 
 class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
@@ -136,6 +135,17 @@ class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
         m, _ = await self.watch(rows, 80)
         self.assertEqual(m['ask'].call_count, 2)
 
+    async def test_icon_click_next_to_a_second_copy_or_in_a_short_gap_asks_nothing(self):
+        for name, during in (('second copy', [TUNNELLED, PLAIN]), ('short gap', [PLAIN])):
+            with self.subTest(name):
+                def rows(n):
+                    if n == 10:
+                        app.REASK.set()
+                    return during if 9 <= n < 12 else [TUNNELLED]
+                m, _ = await self.watch(rows, 60)
+                m['ask'].assert_not_called()
+                self.assertFalse(app.REASK.is_set())
+
     async def test_icon_click_while_the_question_is_open_does_not_ask_twice(self):
         for answer in (False, True):
             with self.subTest(answer=answer):
@@ -185,6 +195,11 @@ class SleepTests(unittest.IsolatedAsyncioTestCase):
         m = await self.run_loop([False, True, False, False, False] + [True] * 5 + [False] * 20,
                                 [0, 2, 4] + list(range(30000, 60000, 2)))
         self.assertGreater(m['discord_running'].call_count, 10)
+
+    async def test_failed_reads_between_two_absences_do_not_close_the_tunnel(self):
+        m = await self.run_loop([False, True, False] + [self.FAIL] * 4 + [False] + [True] * 5 + [False] * 20,
+                                range(0, 10**4, 7))
+        self.assertGreater(m['discord_running'].call_count, 13)
 
     @unittest.skipIf(app.WINDOWS, 'macOS clean-up')
     async def test_leftover_helpers_are_stopped_at_start_before_a_new_one(self):

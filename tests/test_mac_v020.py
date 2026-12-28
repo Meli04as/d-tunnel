@@ -190,6 +190,16 @@ class MacV020Tests(unittest.TestCase):
                 self.assertEqual([p.name for p in folder.iterdir()] if folder.exists() else None,
                                  ['tarayici-profili'] if browser_profile else None)
 
+    def test_uninstall_that_cannot_move_the_app_says_so_and_can_be_repeated(self):
+        self.seed_installed()
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show') as show, \
+                patch('portable_app._trash', side_effect=RuntimeError('synthetic')):
+            with self.assertRaises(RuntimeError) as caught:
+                app.uninstall()
+        self.assertIn('tamamlanmadı', str(caught.exception))
+        show.assert_not_called()
+        self.assertTrue((app.state_root() / 'installation.json').exists())
+
     def test_uninstall_declined_changes_nothing(self):
         self.seed_installed()
         with patch('portable_app.ask', return_value=False), patch('portable_app._trash') as trash:

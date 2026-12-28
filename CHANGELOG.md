@@ -20,6 +20,7 @@ In the source code only; the latest download is 0.5.3.
   or because Discord happened to be restarting on both sides of it.
 - The event log now notes which kinds of Discord processes were seen (kind and switch names only, no personal data).
 - The status text no longer says "tunnelled" after a connection repair while Discord runs without the tunnel.
+- macOS uninstall says so when the app could not be moved to the Trash, instead of reporting success.
 - macOS uninstall also moves the kept old versions of the app to the Trash and removes its small leftover files and
   the empty folder.
 
