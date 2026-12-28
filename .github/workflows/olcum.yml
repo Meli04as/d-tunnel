@@ -1,0 +1,60 @@
+# Temporary measurement: what does the official Discord installer write on a clean Windows? No login, no secrets.
+name: measure Discord install
+on: push
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {channel: stable, name: Discord}
+          - {channel: ptb, name: DiscordPTB}
+          - {channel: canary, name: DiscordCanary}
+    steps:
+      - shell: pwsh
+        env: {CHANNEL: '${{ matrix.channel }}', NAME: '${{ matrix.name }}'}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Key($path) {
+            $k = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+            if (-not $k) { "  yok: $path"; return }
+            "  $path"
+            foreach ($n in $k.GetValueNames()) {
+              if ($path -match 'CurrentVersion.Run$' -and $n -notmatch 'discord') { continue }
+              '    [{0}] {1} = {2}' -f $k.GetValueKind($n), $n, $k.GetValue($n, $null, 'DoNotExpandEnvironmentNames')
+            }
+          }
+          function Report($title) {
+            "=== $title"
+            foreach ($h in 'HKCU:', 'HKLM:') {
+              Key "$h\Software\Microsoft\Windows\CurrentVersion\Run"
+              foreach ($s in 'Software\Microsoft\Windows\CurrentVersion\Uninstall', 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+                Get-ChildItem "$h\$s" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match 'discord' } | ForEach-Object { Key $_.PSPath }
+              }
+              Key "$h\Software\Classes\discord\shell\open\command"
+            }
+            Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs", ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter *iscord*.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+              $s = (New-Object -ComObject WScript.Shell).CreateShortcut($_.FullName); "  kisayol $($_.FullName) -> $($s.TargetPath) | $($s.Arguments)" }
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'discord|^update' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "  surec $($_.ExecutablePath) | $($_.CommandLine)" }
+            foreach ($d in "$env:LOCALAPPDATA\$env:NAME", "$env:ProgramFiles\$env:NAME", "${env:ProgramFiles(x86)}\$env:NAME", "$env:ProgramData\$env:USERNAME\$env:NAME") {
+              if (Test-Path $d) { "  klasor $d"; Get-ChildItem $d | ForEach-Object { "    $($_.Name)" }
+                Get-ChildItem $d -Recurse -Depth 1 -Filter *.exe | ForEach-Object {
+                  $g = Get-AuthenticodeSignature $_.FullName; $v = $_.VersionInfo
+                  "    exe $($_.FullName) | $($g.Status) | $($g.SignerCertificate.Subject) | sirket=$($v.CompanyName) urun=$($v.ProductName) asil=$($v.OriginalFilename) surum=$($v.FileVersion)" } }
+            }
+          }
+          $setup = "$env:RUNNER_TEMP\setup.exe"
+          Invoke-WebRequest "https://discord.com/api/downloads/distributions/app/installers/latest?channel=$env:CHANNEL&platform=win&arch=x64" -OutFile $setup
+          $g = Get-AuthenticodeSignature $setup; "kurucu $((Get-Item $setup).Length) $($g.Status) $($g.SignerCertificate.Subject) $((Get-Item $setup).VersionInfo.FileVersion)"
+          if ($g.Status -ne 'Valid') { exit 1 }
+          "=== kurucu icindeki secenek sozcukleri"
+          $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($setup)); [regex]::Matches($t, '--[a-zA-Z][a-zA-Z-]{3,28}') | ForEach-Object Value | Sort-Object -Unique | Select-Object -First 60 | Join-String -Separator ' '
+          $p = Start-Process $setup -ArgumentList '-s' -PassThru
+          foreach ($i in 1..18) { Start-Sleep 5; if (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name $env:NAME -ErrorAction SilentlyContinue) { "Run kaydi $($i*5) sn"; break } }
+          Start-Sleep 5; Report 'sessiz kurulumdan sonra'
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\$env:NAME\$env:NAME.exe", "$env:LOCALAPPDATA\$env:NAME\Update.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($exe) { Start-Process $exe.FullName -ArgumentList '--processStart', "$env:NAME.exe"; Start-Sleep 40; Report 'ilk acilistan sonra' }
