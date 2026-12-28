@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+from discord_locator import expand_variables, has_variable, split_command
 from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -35,13 +36,21 @@ def agent_path(label=AGENT_LABEL):
 
 # ---------- Windows registry helpers ----------
 
-def _reg_get(key, name):
+REG_SZ, REG_EXPAND_SZ = 1, 2  # as in winreg, which a Mac does not have
+
+
+def _reg_read(key, name):
+    """(value, registry type); the type is None only when there is no such value."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
-            return winreg.QueryValueEx(handle, name)[0]
+            return winreg.QueryValueEx(handle, name)
     except FileNotFoundError:
-        return None
+        return None, None
+
+
+def _reg_get(key, name):
+    return _reg_read(key, name)[0]
 
 
 def _reg_set(key, name, value, kind=None):
@@ -75,30 +84,47 @@ def _is_our_run(value):
     return 'discordtunnel.exe' in text or 'dtunnel.exe' in text
 
 
-# Without quotes a path with a space is ambiguous for Windows, so it does not count.
-_COMMAND = re.compile(r'\s*(?:"([^"]+)"|([^\s"]+))(?=\s|$)(.*)', re.DOTALL)
 _STARTS_DISCORD = re.compile(r'--processStart\s+"?Discord\.exe"?(?=\s|$)', re.IGNORECASE)
+_OTHER_EDITION = re.compile(r'[\\/]Discord(?:PTB|Canary|Development)[\\/]', re.IGNORECASE)
+# Up to 0.5.3 an unquoted Update.exe path with a space was taken over too; only its own backup may use this.
+_UNQUOTED_UPDATE = re.compile(r'\s*([A-Z]:\\(?:(?!\.exe\s)[^":])*\\Update\.exe)(?=\s)(.*)', re.IGNORECASE | re.DOTALL)
 
 
 def _is_discord_autostart(value):
     """Discord's own Run value: a program in Discord's install folder, not just a text that mentions Discord.
     Until Dec 2026: "<root>\\Update.exe" --processStart Discord.exe
     Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
+    The path may contain variables (%LOCALAPPDATA%): it is compared as written and expanded.
     """
-    match = _COMMAND.match(value) if isinstance(value, str) else None
-    if not match or '%' in value:  # a value with variables could not be given back exactly: leave it alone
+    if not isinstance(value, str):
         return False
     same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
-    program, root = same(match[1] or match[2]), str(discord_root())
-    if program == same(ntpath.join(root, 'Discord.exe')):
-        return True
-    return program == same(ntpath.join(root, 'Update.exe')) and _STARTS_DISCORD.search(match[3]) is not None
+    root = str(discord_root())
+    for text in (value, expand_variables(value)):
+        program, rest = split_command(text) or ('', '')
+        if program and same(program) == same(ntpath.join(root, 'Discord.exe')):
+            return True
+        if program and same(program) == same(ntpath.join(root, 'Update.exe')) and _STARTS_DISCORD.search(rest):
+            return True
+    return False
 
 
 def _is_saved_discord_autostart(value):
-    """A value from our own backup file. Up to 0.5.3 the check before saving was looser: still give those back."""
-    text = (value or '').lower() if isinstance(value, str) else ''
-    return bool(text) and (_is_discord_autostart(value) or ('update.exe' in text and 'discord' in text))
+    """A value from our own backup file. Discord may have moved since, so the folder does not matter here,
+    only the program: Discord.exe, or Update.exe that starts it. Never another edition."""
+    if not isinstance(value, str):
+        return False
+    commands = []
+    for text in (value, expand_variables(value)):
+        old = _UNQUOTED_UPDATE.match(text)
+        commands.append(old.groups() if old else split_command(text) or ('', ''))
+    if any(_OTHER_EDITION.search(program) for program, _ in commands):
+        return False
+    for program, rest in commands:
+        name = ntpath.basename(program).lower()
+        if name == 'discord.exe' or (name == 'update.exe' and _STARTS_DISCORD.search(rest)):
+            return True
+    return False
 
 
 # ---------- autostart ----------
@@ -152,13 +178,14 @@ def suppress_discord_autostart():
     """Windows: Discord re-adds its Run value on each start; remove it again while ours is on."""
     if not WINDOWS or not autostart_enabled():
         return False
-    value = _reg_get(RUN_KEY, DISCORD_RUN)
-    if value is None or not _is_discord_autostart(value):
+    value, kind = _reg_read(RUN_KEY, DISCORD_RUN)
+    if kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_discord_autostart(value):
         return False
     backup = _backup_file()
     backup.parent.mkdir(parents=True, exist_ok=True)
     # Always the latest Discord value, so a restore matches Discord's current setting.
-    backup.write_text(json.dumps({'name': DISCORD_RUN, 'value': value}), encoding='utf-8')
+    # The text is saved as written, never expanded, together with its registry type.
+    backup.write_text(json.dumps({'name': DISCORD_RUN, 'value': value, 'kind': kind}), encoding='utf-8')
     return _reg_delete(RUN_KEY, DISCORD_RUN)
 
 
@@ -172,12 +199,16 @@ def restore_discord_autostart():
         data = json.loads(backup.read_text(encoding='utf-8'))
     except (ValueError, OSError):
         return False
-    if not _is_saved_discord_autostart(data.get('value')):
+    value = data.get('value') if isinstance(data, dict) else None
+    if not _is_saved_discord_autostart(value):
         return False
-    current = _reg_get(RUN_KEY, DISCORD_RUN)
-    if current is None:
-        _reg_set(RUN_KEY, DISCORD_RUN, data['value'])  # raises -> backup kept for next try
-    elif not _is_discord_autostart(current):
+    kind = data.get('kind')
+    if kind not in (REG_SZ, REG_EXPAND_SZ):  # written by 0.5.3 or earlier, which did not note the type
+        kind = REG_EXPAND_SZ if has_variable(value) else REG_SZ
+    current, current_kind = _reg_read(RUN_KEY, DISCORD_RUN)
+    if current_kind is None:
+        _reg_set(RUN_KEY, DISCORD_RUN, value, kind)  # raises -> backup kept for next try
+    elif current_kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_discord_autostart(current):
         return False  # another program uses the name: leave it alone and keep the user's value in the backup
     backup.unlink()
     return True

@@ -1,0 +1,39 @@
+# The real Discord installer on a clean Windows: is it found, and is its start-at-login entry given back exactly?
+# Nobody signs in and there are no secrets. It depends on Discord's servers, so it is separate from the unit tests.
+name: real Discord (Windows)
+on:
+  pull_request:
+    paths: [src/discord_locator.py, src/integration.py, src/platform_support.py,
+            tests/real_windows_discord.py, .github/workflows/real-discord.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Discord and Discord PTB
+        shell: pwsh
+        run: |
+          foreach ($c in @(@('ptb', 'DiscordPTB'), @('stable', 'Discord'))) {
+            $setup = "$env:RUNNER_TEMP\$($c[1])Setup.exe"
+            Invoke-WebRequest "https://discord.com/api/downloads/distributions/app/installers/latest?channel=$($c[0])&platform=win&arch=x64" -OutFile $setup
+            if ((Get-AuthenticodeSignature $setup).Status -ne 'Valid') { throw "Installer signature: $($c[1])" }
+            Start-Process $setup -ArgumentList '-s'
+            foreach ($i in 1..36) {
+              Start-Sleep 5
+              if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $c[1] -ErrorAction SilentlyContinue) { "$($c[1]) installed in $($i * 5) s"; break }
+            }
+          }
+          Start-Sleep 10
+          Get-Process | Where-Object Name -match '^(discord|discordptb|update)$' | Stop-Process -Force -ErrorAction SilentlyContinue
+      - name: D-Tunnel against the real Discord
+        shell: bash
+        env:
+          PYTHONPATH: src
+        run: python -B -X utf8 tests/real_windows_discord.py

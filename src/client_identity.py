@@ -1,7 +1,7 @@
 """Read-only ownership check for a local Discord proxy client, no UI or settings."""
 import ctypes,ipaddress,socket,struct,sys
 from pathlib import Path
-from launcher import DISCORD,owned_discord
+from launcher import known_root,owned_discord
 
 class TcpRow(ctypes.Structure):
  _fields_=[(name,ctypes.c_uint32) for name in ('state','local_address','local_port','remote_address','remote_port','pid')]
@@ -62,7 +62,7 @@ def verified_discord_connection(peer,local):
   owners=select(connection_rows())
   if len(owners)!=1:return False
   path=process_path(owners[0])
-  if not path or not owned_discord(DISCORD,path,'Discord.exe'):return False
+  if not path or not owned_discord(known_root(),path,'Discord.exe'):return False
   return select(connection_rows())==owners
  except (OSError,RuntimeError,ValueError,TypeError,AttributeError):return False
 

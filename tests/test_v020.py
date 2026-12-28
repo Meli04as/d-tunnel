@@ -472,12 +472,19 @@ class ProxyDetectionTests(unittest.TestCase):
 class FakeRegistry:
     def __init__(self, values):
         self.values = dict(values)
+        self.kinds = {}  # registry type, where it is not REG_SZ
 
     def get(self, key, name):
         return self.values.get((key, name))
 
+    def read(self, key, name):
+        if (key, name) not in self.values:
+            return None, None
+        return self.values[(key, name)], self.kinds.get((key, name), integration.REG_SZ)
+
     def set(self, key, name, value, kind=None):
         self.values[(key, name)] = value
+        self.kinds[(key, name)] = integration.REG_SZ if kind is None else kind
 
     def delete(self, key, name):
         return self.values.pop((key, name), None) is not None
@@ -491,7 +498,7 @@ class AutostartTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.reg = FakeRegistry({(integration.RUN_KEY, 'Discord'): self.DISCORD,
                                  (integration.RUN_KEY, 'Steam'): 'steam.exe -silent'})
-        for name, target in (('_reg_get', self.reg.get), ('_reg_set', self.reg.set), ('_reg_delete', self.reg.delete)):
+        for name, target in (('_reg_read', self.reg.read), ('_reg_set', self.reg.set), ('_reg_delete', self.reg.delete)):
             p = patch('integration.' + name, side_effect=target); p.start(); self.addCleanup(p.stop)
         p = patch('integration.state_root', return_value=Path(self.temp.name)); p.start(); self.addCleanup(p.stop)
         p = patch('integration.discord_root', return_value='C:\\Users\\synthetic\\AppData\\Local\\Discord')

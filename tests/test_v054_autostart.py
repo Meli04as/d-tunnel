@@ -2,6 +2,7 @@ import os; os.environ['DT_HEADLESS'] = '1'  # never open windows during tests
 """0.5.4: Discord's own start at login, in its old and new form. Runs on every system with a fake registry;
 the real registry, Discord and the real state folder are never read. All paths are synthetic."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,8 @@ OLD = '"%s\\Update.exe" --processStart Discord.exe' % ROOT
 NEW = '"%s\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"' % ROOT
 EXE = LOCAL + r'\DTunnel\DTunnel.exe'
 BACKUP = 'discord-autostart-backup.json'
+EXPAND = NEW.replace(LOCAL, '%LOCALAPPDATA%')
+VARIABLES = {'LOCALAPPDATA': LOCAL, 'OTHER': r'C:\Other'}
 
 
 class Base(unittest.TestCase):
@@ -27,7 +30,7 @@ class Base(unittest.TestCase):
 
         def delete(key, name):
             return self.reg.values.pop((key, name), None) is not None
-        for name, target in (('WINDOWS', True), ('_reg_get', self.reg.get), ('_reg_set', self.reg.set),
+        for name, target in (('WINDOWS', True), ('_reg_read', self.reg.read), ('_reg_set', self.reg.set),
                              ('_reg_delete', delete), ('state_root', lambda: self.folder),
                              ('discord_root', lambda: ROOT)):
             p = patch.object(integration, name, target)
@@ -37,8 +40,11 @@ class Base(unittest.TestCase):
     def run_value(self, name='Discord'):
         return self.reg.get(integration.RUN_KEY, name)
 
-    def set_run(self, value, name='Discord'):
-        self.reg.set(integration.RUN_KEY, name, value)
+    def set_run(self, value, name='Discord', kind=integration.REG_SZ):
+        self.reg.set(integration.RUN_KEY, name, value, kind)
+
+    def run_entry(self):
+        return self.reg.read(integration.RUN_KEY, 'Discord')
 
 
 class RecognitionTests(Base):
@@ -69,11 +75,22 @@ class RecognitionTests(Base):
                       '"%s\\..\\Other\\Discord.exe"' % ROOT,
                       '"%s" --launch --autostart' % EXE,
                       '"%s\\DiscordTunnelPilot\\DiscordTunnel.exe" --launch --autostart' % LOCAL,
-                      r'"%LOCALAPPDATA%\Discord\Discord.exe" --processStart Discord.exe', NEW + ' %EXTRA%',
+                      r'"%OTHER%\Discord\Discord.exe"', r'"%UNKNOWN%\Discord\Discord.exe"',
+                      r'%LOCALAPPDATA%\Discord\Discord.exe',  # no quotes, and a space once expanded
+                      r'"%LOCALAPPDATA%\DiscordPTB\Discord.exe" --processStart Discord.exe',
                       r'"C:\Tools\Update.exe" --for discord',
                       r'"C:\Tools\helper.exe" "%s\Discord.exe"' % ROOT):
-            with self.subTest(value=value):
+            with self.subTest(value=value), patch.dict(os.environ, VARIABLES):
                 self.assertFalse(integration._is_discord_autostart(value))
+
+    def test_variables_are_recognised(self):
+        for value in (EXPAND, EXPAND.replace('LOCALAPPDATA', 'LocalAppData'), NEW + ' %EXTRA%',
+                      r'"%LOCALAPPDATA%\Discord\Update.exe" --processStart Discord.exe'):
+            with self.subTest(value=value), patch.dict(os.environ, VARIABLES):
+                self.assertTrue(integration._is_discord_autostart(value))
+        odd = r'C:\100%real%'  # a folder that really has such a name is compared as written
+        with patch.dict(os.environ, {'real': 'x'}), patch.object(integration, 'discord_root', lambda: odd):
+            self.assertTrue(integration._is_discord_autostart('"%s\\Discord.exe"' % odd))
 
 
 class TakeOverTests(Base):
@@ -121,6 +138,43 @@ class TakeOverTests(Base):
         self.assertEqual(self.run_value(), NEW)
 
 
+class RegistryTypeTests(Base):
+    def setUp(self):
+        super().setUp()
+        p = patch.dict(os.environ, VARIABLES)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_text_and_type_come_back_unchanged(self):
+        for value, kind in ((EXPAND, integration.REG_EXPAND_SZ), (NEW, integration.REG_EXPAND_SZ),
+                            (EXPAND, integration.REG_SZ), (NEW + ' 100% %1', integration.REG_SZ),
+                            (NEW, integration.REG_SZ)):
+            with self.subTest(value=value, kind=kind):
+                self.set_run(value, kind=kind)
+                integration.enable_autostart(EXE)
+                self.assertEqual(self.run_entry(), (None, None))
+                integration.disable_autostart()
+                self.assertEqual(self.run_entry(), (value, kind))
+
+    def test_other_types_are_left_alone(self):
+        for value, kind in ((NEW, 7), (NEW, 0), (NEW.encode(), 3), (5, 4), ([NEW], 7), (None, 0)):
+            with self.subTest(kind=kind, value=value):
+                self.set_run(value, kind=kind)
+                integration.enable_autostart(EXE)
+                self.assertEqual(self.run_entry(), (value, kind))
+                self.assertFalse((self.folder / BACKUP).exists())
+
+    def test_other_type_written_meanwhile_is_not_overwritten(self):
+        for value, kind in ((None, 0), (NEW, 7)):
+            with self.subTest(kind=kind):
+                self.set_run(NEW)
+                integration.enable_autostart(EXE)
+                self.set_run(value, kind=kind)
+                integration.disable_autostart()
+                self.assertEqual(self.run_entry(), (value, kind))
+                self.assertTrue((self.folder / BACKUP).exists())
+
+
 class NameTakenTests(Base):
     def test_backup_survives_while_another_program_uses_the_name(self):
         canary = OLD.replace(r'\Discord\U', r'\DiscordCanary\U').replace('Discord.exe', 'DiscordCanary.exe')
@@ -155,6 +209,34 @@ class UpgradeTests(Base):
                 integration.disable_autostart()
                 self.assertEqual(self.run_value(), saved)
 
+    def test_type_missing_in_an_old_backup_follows_the_text(self):
+        for saved, kind in ((OLD, integration.REG_SZ), (OLD.replace(LOCAL, '%LOCALAPPDATA%'), integration.REG_EXPAND_SZ),
+                            (OLD + ' 100%', integration.REG_SZ),
+                            (OLD.replace('"', ''), integration.REG_SZ)):  # 0.5.3 took unquoted ones over too
+            with self.subTest(saved=saved):
+                self.reg.values.pop((integration.RUN_KEY, 'Discord'), None)
+                self.left_by_053(saved=saved)
+                integration.disable_autostart()
+                self.assertEqual(self.run_entry(), (saved, kind))
+
+    def test_backup_is_given_back_after_discord_moved(self):
+        self.set_run(NEW)
+        integration.enable_autostart(EXE)
+        with patch.object(integration, 'discord_root', lambda: r'D:\Programs\Discord'):
+            integration.disable_autostart()
+        self.assertEqual(self.run_value(), NEW)
+
+    def test_saved_value_of_another_edition_or_program_is_not_written(self):
+        for saved in (NEW.replace(r'\Discord\D', r'\DiscordPTB\D'), OLD.replace(r'\Discord\U', r'\DiscordCanary\U'),
+                      '"%s\\DiscordPTB.exe" --processStart Discord.exe' % ROOT,
+                      r'"%EDITION%\Discord.exe"', OLD.replace('Start Discord', 'Start DiscordPTB'),
+                      r'"C:\Tools\Update.exe" --for discord', '"C:\\Tools\\helper.exe" ' + NEW,
+                      r'C:\Tools\helper.exe \x\Update.exe --processStart Discord.exe'):
+            with self.subTest(saved=saved), patch.dict(os.environ, {'EDITION': LOCAL + r'\DiscordPTB'}):
+                self.left_by_053(saved=saved)
+                integration.disable_autostart()
+                self.assertIsNone(self.run_value())
+
     def test_new_form_that_053_left_on_is_taken_over_by_the_update(self):
         self.left_by_053(saved=OLD, current=NEW)
         integration.enable_autostart(EXE)  # what the in-app update does when start at login was on
@@ -163,7 +245,7 @@ class UpgradeTests(Base):
         self.assertEqual(self.run_value(), NEW)  # the current form, not the outdated one
 
     def test_damaged_or_foreign_backup_writes_nothing(self):
-        for text in ('', '{', '{"value": 5}', '{"value": null}', json.dumps({'value': r'C:\Tools\other.exe'})):
+        for text in ('', '{', '{"value": 5}', '{"value": null}', '[]', '5', json.dumps({'value': r'C:\Tools\other.exe'})):
             with self.subTest(text=text):
                 self.left_by_053()
                 (self.folder / BACKUP).write_text(text, encoding='utf-8')

@@ -27,12 +27,9 @@ def powershell(script):
 
 
 def discord_root():
-    if WINDOWS:
-        return Path(os.environ['LOCALAPPDATA']) / 'Discord'
-    for item in (Path('/Applications/Discord.app'), Path.home() / 'Applications/Discord.app'):
-        if item.exists():
-            return item
-    return Path('/Applications/Discord.app')
+    """Folder (Windows) or app (Mac) of the official Discord; the usual place when none was found."""
+    from discord_locator import find_root  # imported here: the locator uses this module
+    return find_root()
 
 
 STATE_NAME = 'DTunnel'
@@ -364,17 +361,19 @@ def running_distribution(root):
     return None
 
 
+DISCORD_ABSENT = ("Discord bu bilgisayarda bulunamadı. Discord'u discord.com adresinden kurup bir kez açın, "
+                  "sonra D-Tunnel'ı yeniden açın. (Discord PTB ve Canary desteklenmiyor.)")
+
+
 def discord_launcher(root):
     """Windows: Discord's own starter. Since Dec 2026 its shortcuts run <root>/Discord.exe (a new launcher that
     picks the classic 1.0 app or the new 2.0 'phoenix' client); older installs only have Squirrel's Update.exe."""
-    for candidate in (root / 'Discord.exe', root / 'Update.exe'):
-        if not candidate.is_file():
-            continue
-        quoted = str(candidate).replace("'", "''")
-        signature = powershell("Get-AuthenticodeSignature -LiteralPath '" + quoted +
-                               "' | Select-Object Status,@{n='Subject';e={$_.SignerCertificate.Subject}}"
-                               ' | ConvertTo-Json -Compress')
-        if signature['Status'] in (0, 'Valid') and 'O=Discord Inc.' in (signature.get('Subject') or ''):
+    candidates = [item for item in (root / 'Discord.exe', root / 'Update.exe') if item.is_file()]
+    if not candidates:
+        raise RuntimeError(DISCORD_ABSENT)
+    from discord_locator import signed_by_discord  # imported here: the locator uses this module
+    for candidate in candidates:
+        if signed_by_discord(str(candidate)):
             return candidate
     raise RuntimeError('Discord güncelleyicisinin resmî imzası doğrulanamadı.')
 
@@ -389,6 +388,8 @@ def launch_discord(root, port, distribution=None):
         args += ['--processStart', 'Discord.exe', '--process-start-args', proxy_argument(port)]
     else:
         if run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(root)]).returncode:
+            if not root.exists():
+                raise RuntimeError(DISCORD_ABSENT)
             raise RuntimeError('Discord uygulama imzası doğrulanamadı.')
         # 0.3.1: never exec the launcher as our own child. A child inherits the tunnel app as its "responsible"
         # process, and macOS then refuses it ~/Library/Application Support/discord (com.apple.macl): the launcher

@@ -46,7 +46,7 @@ class WindowsLauncherTests(unittest.TestCase):
             root = Path(d)
             for name in files:
                 (root / name).write_bytes(b'synthetic')
-            signed = {'Status': 'Valid', 'Subject': 'CN=Discord Inc., O=Discord Inc., C=US'}
+            signed = {'status': 'Valid', 'subject': 'CN=Discord Inc., O=Discord Inc., C=US', 'product': 'Discord'}
             with patch.object(ps, 'WINDOWS', True), patch('platform_support.powershell', return_value=signed), \
                     patch('platform_support.subprocess.Popen') as popen:
                 ps.launch_discord(root, 54321, distribution)
@@ -79,10 +79,12 @@ class WindowsLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / 'Discord.exe').write_bytes(b'synthetic')
-            with patch.object(ps, 'WINDOWS', True), \
-                    patch('platform_support.powershell', return_value={'Status': 'NotSigned', 'Subject': ''}):
-                with self.assertRaises(RuntimeError):
-                    ps.discord_launcher(root)
+            for facts in ({'status': 'NotSigned', 'subject': ''},
+                          {'status': 'Valid', 'subject': 'CN=x, O=Other, OU="a, O=Discord Inc."'}):  # a lookalike
+                with self.subTest(facts=facts), patch.object(ps, 'WINDOWS', True), \
+                        patch('platform_support.powershell', return_value=facts):
+                    with self.assertRaises(RuntimeError):
+                        ps.discord_launcher(root)
 
 
 if __name__ == '__main__':

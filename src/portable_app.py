@@ -1294,7 +1294,7 @@ def problem_report():
 
 
 # Messages that are the user's own choice, not a bug: never reported.
-EXPECTED_ERRORS = ('Discord açık bırakıldı', "D-Tunnel zaten çalışıyor")
+EXPECTED_ERRORS = ('Discord açık bırakıldı', "D-Tunnel zaten çalışıyor", 'Discord bu bilgisayarda bulunamadı')
 
 
 def report_tunnel_error(error, text):
