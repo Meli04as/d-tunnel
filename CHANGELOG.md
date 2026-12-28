@@ -18,6 +18,13 @@ In the source code only; the latest download is 0.5.3.
   click on the D-Tunnel icon brings the question back. A late "Yes" no longer restarts a Discord that is fine.
 - The tunnel no longer closes after the computer wakes up because of one failed reading before or during sleep,
   or because Discord happened to be restarting on both sides of it.
+- Windows: Discord's own start at login is recognised in its new form too (newer Discord installs start `Discord.exe`
+  instead of `Update.exe`), so both no longer start together. Uninstalling or switching off gives the entry back
+  unchanged. Only a program in Discord's own folder counts.
+- Discord is found where it is really installed, not only in the usual folder, and only the officially signed one
+  counts. If there is none, the app says so. The start-at-login entry is given back with its registry type.
+- Windows: closing Discord ends only Discord's own processes, no longer also programs it merely opened (for example a
+  browser started from a link).
 - The event log now notes which kinds of Discord processes were seen (kind and switch names only, no personal data).
 - The status text no longer says "tunnelled" after a connection repair while Discord runs without the tunnel.
 - macOS uninstall says so when something could not be moved to the Trash, instead of reporting success,

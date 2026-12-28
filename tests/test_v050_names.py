@@ -23,12 +23,19 @@ DISCORD = '"C:\\Users\\synthetic\\AppData\\Local\\Discord\\Update.exe" --process
 class FakeRegistry:
     def __init__(self, values=None):
         self.values = dict(values or {})
+        self.kinds = {}  # registry type, where it is not REG_SZ
 
     def get(self, key, name):
         return self.values.get((key, name))
 
+    def read(self, key, name):
+        if (key, name) not in self.values:
+            return None, None
+        return self.values[(key, name)], self.kinds.get((key, name), integration.REG_SZ)
+
     def set(self, key, name, value, kind=None):
         self.values[(key, name)] = value
+        self.kinds[(key, name)] = integration.REG_SZ if kind is None else kind
 
     def delete(self, key, name):
         return self.values.pop((key, name), None) is not None
@@ -338,12 +345,20 @@ class RegistryNameTests(unittest.TestCase):
                                  (integration.OLD_UNINSTALL_KEY, 'DisplayName'): 'D-Tunnel'})
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        for name, target in (('_reg_get', self.reg.get), ('_reg_set', self.reg.set),
+        for name, target in (('_reg_read', self.reg.read), ('_reg_set', self.reg.set),
                              ('_reg_delete', self.reg.delete), ('_reg_delete_key', self.reg.delete_key)):
             started = patch('integration.' + name, side_effect=target)
             started.start()
             self.addCleanup(started.stop)
         started = patch('integration.state_root', return_value=Path(self.temp.name))
+        started.start()
+        self.addCleanup(started.stop)
+        root = Path('C:\\Users\\synthetic\\AppData\\Local\\Discord')
+        for name, value in (('verified_root', root), ('signed_by_discord', True)):  # no real query
+            started = patch('integration.' + name, return_value=value)
+            started.start()
+            self.addCleanup(started.stop)
+        started = patch('integration.discord_root', return_value='C:\\Users\\synthetic\\AppData\\Local\\Discord')
         started.start()
         self.addCleanup(started.stop)
 

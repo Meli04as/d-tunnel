@@ -45,8 +45,9 @@ class WindowsLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             for name in files:
+                (root / name).parent.mkdir(exist_ok=True)
                 (root / name).write_bytes(b'synthetic')
-            signed = {'Status': 'Valid', 'Subject': 'CN=Discord Inc., O=Discord Inc., C=US'}
+            signed = {'status': 'Valid', 'subject': 'CN=Discord Inc., O=Discord Inc., C=US', 'product': 'Discord'}
             with patch.object(ps, 'WINDOWS', True), patch('platform_support.powershell', return_value=signed), \
                     patch('platform_support.subprocess.Popen') as popen:
                 ps.launch_discord(root, 54321, distribution)
@@ -62,7 +63,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertIn('54321', env['HTTPS_PROXY'])  # Discord's updater reads this, not --proxy-server
 
     def test_old_install_falls_back_to_update_exe(self):
-        argv, _ = self.launch(['Update.exe'])
+        argv, _ = self.launch(['Update.exe', 'app-1.0.9/Discord.exe'])
         self.assertEqual(argv[0], 'Update.exe')
 
     def test_new_client_is_kept_only_when_it_was_running(self):
@@ -70,7 +71,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertEqual(argv[1], '--distribution=phoenix')
         argv, _ = self.launch(['Discord.exe'])
         self.assertNotIn('--distribution=phoenix', argv)
-        argv, _ = self.launch(['Update.exe'], 'phoenix')
+        argv, _ = self.launch(['Update.exe', 'app-1.0.9/Discord.exe'], 'phoenix')
         self.assertNotIn('--distribution=phoenix', argv)
 
     def test_unsigned_launcher_is_refused(self):
@@ -79,10 +80,12 @@ class WindowsLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / 'Discord.exe').write_bytes(b'synthetic')
-            with patch.object(ps, 'WINDOWS', True), \
-                    patch('platform_support.powershell', return_value={'Status': 'NotSigned', 'Subject': ''}):
-                with self.assertRaises(RuntimeError):
-                    ps.discord_launcher(root)
+            for facts in ({'status': 'NotSigned', 'subject': ''},
+                          {'status': 'Valid', 'subject': 'CN=x, O=Other, OU="a, O=Discord Inc."'}):  # a lookalike
+                with self.subTest(facts=facts), patch.object(ps, 'WINDOWS', True), \
+                        patch('platform_support.powershell', return_value=facts):
+                    with self.assertRaises(RuntimeError):
+                        ps.discord_launcher(root)
 
 
 if __name__ == '__main__':

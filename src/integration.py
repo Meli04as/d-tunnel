@@ -3,12 +3,18 @@
 Only per-user locations are touched (HKCU / ~/Library/LaunchAgents). Discord's own
 autostart value is backed up before removal and restored on uninstall.
 """
+import functools
 import json
+import ntpath
+import os
 import plistlib
+import re
 import sys
+import threading
 from pathlib import Path
 
-from platform_support import WINDOWS, state_root
+from discord_locator import expand_variables, has_variable, signed_by_discord, split_command, verified_root, verified_starter
+from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 UNINSTALL_BASE = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -33,13 +39,21 @@ def agent_path(label=AGENT_LABEL):
 
 # ---------- Windows registry helpers ----------
 
-def _reg_get(key, name):
+REG_SZ, REG_EXPAND_SZ = 1, 2  # as in winreg, which a Mac does not have
+
+
+def _reg_read(key, name):
+    """(value, registry type); the type is None only when there is no such value."""
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as handle:
-            return winreg.QueryValueEx(handle, name)[0]
+            return winreg.QueryValueEx(handle, name)
     except FileNotFoundError:
-        return None
+        return None, None
+
+
+def _reg_get(key, name):
+    return _reg_read(key, name)[0]
 
 
 def _reg_set(key, name, value, kind=None):
@@ -73,12 +87,78 @@ def _is_our_run(value):
     return 'discordtunnel.exe' in text or 'dtunnel.exe' in text
 
 
+_STARTS_DISCORD = re.compile(r'--processStart\s+"?Discord\.exe"?(?=\s|$)', re.IGNORECASE)
+_OTHER_EDITION = re.compile(r'[\\/]Discord(?:PTB|Canary|Development)[\\/]', re.IGNORECASE)
+# Up to 0.5.3 an unquoted Update.exe path with a space was taken over too; only its own backup may use this.
+_UNQUOTED_UPDATE = re.compile(r'\s*([A-Z]:\\(?:(?!\.exe\s)[^":])*\\Update\.exe)(?=\s)(.*)', re.IGNORECASE | re.DOTALL)
+
+
+def _discord_program(value, root=None):
+    """'Discord.exe' or 'Update.exe' when this is Discord's own Run value, else None: a program in Discord's install folder, not just a text that mentions Discord.
+    Until Dec 2026: "<root>\\Update.exe" --processStart Discord.exe
+    Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
+    The path may contain variables (%LOCALAPPDATA%): it is compared as written and expanded.
+    """
+    if not isinstance(value, str):
+        return None
+    same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
+    root = str(root or discord_root())
+    for text in (value, expand_variables(value)):
+        program, rest = split_command(text) or ('', '')
+        if program and same(program) == same(ntpath.join(root, 'Discord.exe')):
+            return 'Discord.exe'
+        if program and same(program) == same(ntpath.join(root, 'Update.exe')) and _STARTS_DISCORD.search(rest):
+            return 'Update.exe'
+    return None
+
+
 def _is_discord_autostart(value):
-    text = (value or '').lower()
-    return 'update.exe' in text and 'discord' in text
+    return _discord_program(value) is not None
+
+
+def _is_verified_autostart(value, root):
+    """The same, and exactly the program it names is there and official right now (a failed Discord update can
+    take it away, another client or another app's updater can replace it). Needed before the live entry is
+    removed or replaces the saved one. No answer from Windows counts as no."""
+    program = _discord_program(value, root)
+    if program == 'Update.exe':
+        return signed_by_discord(str(root / program))
+    try:
+        return program is not None and verified_starter(str(root)) == root / program
+    except Exception:
+        return False
+
+
+def _is_saved_discord_autostart(value):
+    """A value from our own backup file. Discord may have moved since, so the folder does not matter here,
+    only the program: Discord.exe, or Update.exe that starts it. Never another edition."""
+    if not isinstance(value, str):
+        return False
+    commands = []
+    for text in (value, expand_variables(value)):
+        old = _UNQUOTED_UPDATE.match(text)
+        commands.append(old.groups() if old else split_command(text) or ('', ''))
+    if any(_OTHER_EDITION.search(program) for program, _ in commands):
+        return False
+    for program, rest in commands:
+        name = ntpath.basename(program).lower()
+        if name == 'discord.exe' or (name == 'update.exe' and _STARTS_DISCORD.search(rest)):
+            return True
+    return False
 
 
 # ---------- autostart ----------
+
+_LOCK = threading.RLock()  # the tray menu and the tunnel's watch loop change the same entry and backup file
+
+
+def _exclusive(function):
+    @functools.wraps(function)
+    def locked(*args):
+        with _LOCK:
+            return function(*args)
+    return locked
+
 
 def autostart_enabled():
     if WINDOWS:
@@ -93,6 +173,7 @@ def _remove_old_agent():
         path.unlink()
 
 
+@_exclusive
 def enable_autostart(executable):
     """Start our app at login and take over Discord's own autostart (backed up)."""
     if WINDOWS:
@@ -109,6 +190,7 @@ def enable_autostart(executable):
     _remove_old_agent()
 
 
+@_exclusive
 def disable_autostart():
     if WINDOWS:
         _reg_delete(RUN_KEY, OUR_RUN)
@@ -125,20 +207,32 @@ def disable_autostart():
             path.unlink()
 
 
+@_exclusive
 def suppress_discord_autostart():
     """Windows: Discord re-adds its Run value on each start; remove it again while ours is on."""
     if not WINDOWS or not autostart_enabled():
         return False
-    value = _reg_get(RUN_KEY, DISCORD_RUN)
-    if value is None or not _is_discord_autostart(value):
+    value, kind = _reg_read(RUN_KEY, DISCORD_RUN)
+    # Only for a verified Discord: discord_root() alone may be just the usual folder.
+    root = verified_root() if kind in (REG_SZ, REG_EXPAND_SZ) else None
+    if root is None or not _is_verified_autostart(value, root):
         return False
     backup = _backup_file()
     backup.parent.mkdir(parents=True, exist_ok=True)
     # Always the latest Discord value, so a restore matches Discord's current setting.
-    backup.write_text(json.dumps({'name': DISCORD_RUN, 'value': value}), encoding='utf-8')
+    # The text is saved as written, never expanded, together with its registry type.
+    temp = backup.with_name(backup.name + '.tmp')
+    try:
+        temp.write_text(json.dumps({'name': DISCORD_RUN, 'value': value, 'kind': kind}), encoding='utf-8')
+        os.replace(temp, backup)
+    finally:
+        temp.unlink(missing_ok=True)
+    if _reg_read(RUN_KEY, DISCORD_RUN) != (value, kind):
+        return False  # changed meanwhile: what is there now was not saved
     return _reg_delete(RUN_KEY, DISCORD_RUN)
 
 
+@_exclusive
 def restore_discord_autostart():
     if not WINDOWS:
         return False
@@ -149,10 +243,18 @@ def restore_discord_autostart():
         data = json.loads(backup.read_text(encoding='utf-8'))
     except (ValueError, OSError):
         return False
-    if not _is_discord_autostart(data.get('value')):
+    value = data.get('value') if isinstance(data, dict) else None
+    # No verified Discord needed here: a backup from 0.5.3 gives back what 0.5.3 itself took from this name.
+    if not _is_saved_discord_autostart(value):
         return False
-    if _reg_get(RUN_KEY, DISCORD_RUN) is None:
-        _reg_set(RUN_KEY, DISCORD_RUN, data['value'])  # raises -> backup kept for next try
+    kind = data.get('kind')
+    if kind not in (REG_SZ, REG_EXPAND_SZ):  # written by 0.5.3 or earlier, which did not note the type
+        kind = REG_EXPAND_SZ if has_variable(value) else REG_SZ
+    current, current_kind = _reg_read(RUN_KEY, DISCORD_RUN)
+    if current_kind is None:
+        _reg_set(RUN_KEY, DISCORD_RUN, value, kind)  # raises -> backup kept for next try
+    elif current_kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_verified_autostart(current, Path(discord_root())):
+        return False  # another program uses the name: leave it alone and keep the user's value in the backup
     backup.unlink()
     return True
 

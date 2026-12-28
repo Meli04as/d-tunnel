@@ -28,7 +28,8 @@ from client_identity import valid_https_destination, verified_discord_connection
 from endpoint_policy import allowed_target
 from tls_trust import bundled_cafile, trusted_context
 from platform_support import (LOOPBACK, WINDOWS, ask, bundled_byedpi, byedpi_path, child_environment,
-                              desktop_dir, discord_proxied, discord_root, discord_running, launch_discord,
+                              desktop_dir, DISCORD_ABSENT, discord_absent, discord_proxied, discord_root, discord_running,
+                              launch_discord,
                               listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root, OLD_STATE_NAME, SEEN)
 from integration import (promote_tray_icon, autostart_enabled, disable_autostart, enable_autostart, register_uninstall,
                          suppress_discord_autostart, unregister_uninstall)
@@ -209,7 +210,14 @@ def status_write(folder, state, **fields):
     temp.replace(target)
 
 
-CURRENT = {'port': None, 'loop': None}  # tunnel port/loop while running (for the tunnel browsers)
+CURRENT = {'port': None, 'loop': None, 'root': None}  # while the tunnel runs: its port, loop and Discord
+
+
+def session_discord():
+    """The Discord this tunnel was started for; a new search could name another copy in the meantime."""
+    return CURRENT['root'] or discord_root()
+
+
 SETTINGS_LOCK = threading.Lock()
 DIRECT_READS = 5  # certain readings in a row (about half a minute) before Discord counts as untunnelled
 REASK = threading.Event()  # icon clicked again: the "Discord without tunnel" question may come back
@@ -352,6 +360,8 @@ async def supervise(autostart=False, ui=None, stop=None):
             if not await asyncio.to_thread(quit_discord, root):
                 raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
         else:
+            if await asyncio.to_thread(discord_absent, root):  # before the network test, whose failure would hide it
+                raise RuntimeError(DISCORD_ABSENT)
             distribution = None
         if not WINDOWS:
             await asyncio.to_thread(_quiet, stop_orphan_helpers, bundled_byedpi())
@@ -366,7 +376,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                                    'Sorun raporu için D-Tunnel\'i yeniden açıp tepsi menüsünü kullanın.')
             server = await asyncio.start_server(proxy.handle, LOOPBACK, 0, limit=16384)
             port = server.sockets[0].getsockname()[1]
-            CURRENT['port'] = port
+            CURRENT['port'], CURRENT['root'] = port, root
             CURRENT['loop'] = asyncio.get_running_loop()
             await asyncio.to_thread(launch_discord, root, port, distribution)
             log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
@@ -452,7 +462,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                     continue
                 if alive:
                     if not seen:
-                        _quiet(suppress_discord_autostart)
+                        await asyncio.to_thread(_quiet, suppress_discord_autostart)
                     seen, absent = True, None
                     if now - checked >= 6:
                         checked = now
@@ -514,7 +524,6 @@ async def supervise(autostart=False, ui=None, stop=None):
                     last = now
                 await asyncio.sleep(2)
         finally:
-            _quiet(suppress_discord_autostart)
             try:
                 try:
                     if server:
@@ -524,7 +533,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                         except (asyncio.TimeoutError, TimeoutError):
                             pass  # Discord may still hold connections; they are closed below
                 finally:
-                    CURRENT['port'] = CURRENT['loop'] = None
+                    CURRENT['port'] = CURRENT['loop'] = CURRENT['root'] = None
                     await stop_general()
                     try:
                         await asyncio.wait_for(proxy.close(), 3)
@@ -536,6 +545,11 @@ async def supervise(autostart=False, ui=None, stop=None):
                         stop_owned(upstream)
                 finally:
                     status_write(folder, 'closed')
+                    # Last and bounded: it may have to look for Discord, and the helper must not wait for that.
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(_quiet, suppress_discord_autostart), 3)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        pass
 
 
 def _quiet(action, *args):
@@ -1294,7 +1308,7 @@ def problem_report():
 
 
 # Messages that are the user's own choice, not a bug: never reported.
-EXPECTED_ERRORS = ('Discord açık bırakıldı', "D-Tunnel zaten çalışıyor")
+EXPECTED_ERRORS = ('Discord açık bırakıldı', "D-Tunnel zaten çalışıyor", 'Discord bu bilgisayarda bulunamadı')
 
 
 def report_tunnel_error(error, text):
@@ -1573,8 +1587,8 @@ def run_app(autostart=False):
                         'stop': stop_tunnel, 'browser': tunnel_browser, 'close_all': close_all,
                         'copied': open_copied_link, 'choose_browser': choose_browser,
                         'general': general_browser, 'general_off': general_off,
-                        'show_discord': lambda: show_discord(discord_root(), CURRENT['port']),
-                        'hide_discord': lambda: hide_discord(discord_root()),
+                        'show_discord': lambda: show_discord(session_discord(), CURRENT['port']),
+                        'hide_discord': lambda: hide_discord(session_discord()),
                         'dock': toggle_dock_hidden, 'dock_on': lambda: bool(settings().get('dock_gizle')),
                         'dock_needs_permission': lambda: (not WINDOWS and bool(settings().get('dock_gizle'))
                                                           and _quiet(discord_data_readable) is False),
@@ -1612,7 +1626,7 @@ def run_app(autostart=False):
                     if app['running']:
                         REASK.set()
                         if not WINDOWS:
-                            _quiet(show_discord, discord_root(), CURRENT['port'])
+                            _quiet(show_discord, session_discord(), CURRENT['port'])
                     else:
                         wake.set()
                 elif what == 'kapat':
