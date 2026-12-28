@@ -156,6 +156,14 @@ def owned_discord(root, path, name='Discord.exe'):
         return False
 
 
+def _program_of(row):
+    """Program path of a process row; Windows sometimes leaves it out of the query."""
+    if row.get('ExecutablePath'):
+        return row['ExecutablePath']
+    from client_identity import process_path
+    return process_path(row['ProcessId'])
+
+
 def discord_running(root):
     if WINDOWS:
         rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR "
@@ -164,14 +172,11 @@ def discord_running(root):
         if isinstance(rows, dict):
             rows = [rows]
         for row in rows:
-            path = row.get('ExecutablePath')
+            path = _program_of(row)
             if not path:
-                from client_identity import process_path
-                path = process_path(row['ProcessId'])
-                if not path:
-                    if not process_alive(row['ProcessId']):
-                        continue
-                    raise RuntimeError('Uygulama kimliği okunamadı; çalışan uygulama korunuyor.')
+                if not process_alive(row['ProcessId']):
+                    continue
+                raise RuntimeError('Uygulama kimliği okunamadı; çalışan uygulama korunuyor.')
             if owned_discord(root, path, row['Name']):
                 return True
         return False
@@ -508,8 +513,15 @@ def _end_discord_windows(root):
     a browser that Discord opened from a link belongs to that tree too."""
     rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR Name='Update.exe'\" | "
                       'Select-Object Name,ExecutablePath,ProcessId,CommandLine) | ConvertTo-Json -Compress') or []
-    rows = [row for row in ([rows] if isinstance(rows, dict) else rows)
-            if row.get('ExecutablePath') and owned_discord(root, row['ExecutablePath'], row['Name'])]
+    from discord_locator import signed_by_discord  # imported here: the locator uses this module
+    found = []
+    for row in [rows] if isinstance(rows, dict) else rows:
+        path = _program_of(row)
+        # Many apps have an "Update.exe": that one must prove itself, wherever it is.
+        if path and owned_discord(root, path, row['Name']) and \
+                (row['Name'].lower() != 'update.exe' or signed_by_discord(path)):
+            found.append(row)
+    rows = found
     rows.sort(key=lambda row: '--type=' in (row.get('CommandLine') or ''))
     if rows:
         run(['taskkill.exe', '/F'] + [part for row in rows for part in ('/PID', str(row['ProcessId']))], timeout=10)

@@ -9,7 +9,7 @@ Windows machine.
 | Same, moved or installed in another local folder | Yes | Found through the running app, the uninstall entry, the `discord://` link or the Start menu shortcut |
 | winget and Microsoft Store, Windows | Yes | Both run the same official installer |
 | `Discord.app` in Applications (system or user), macOS | Yes | |
-| Same in another folder, macOS | Yes | Found through macOS itself; not from a disk image or the Trash |
+| Same in another folder, macOS | Yes | Found through macOS itself; only as `Discord.app`, and not on another volume, a disk image or in the Trash |
 | Discord PTB and Discord Canary | No, on purpose | Test editions with their own folders and start-at-login entries; D-Tunnel leaves them alone |
 | Discord on a network drive | Not tested | A network path (`\\server\share`) is refused on purpose |
 | Modified or repackaged clients | No, on purpose | Only files signed by Discord Inc. are started |

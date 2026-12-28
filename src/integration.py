@@ -13,7 +13,7 @@ import sys
 import threading
 from pathlib import Path
 
-from discord_locator import expand_variables, has_variable, split_command, verified_root
+from discord_locator import expand_variables, has_variable, signed_by_discord, split_command, verified_root
 from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -93,23 +93,27 @@ _OTHER_EDITION = re.compile(r'[\\/]Discord(?:PTB|Canary|Development)[\\/]', re.I
 _UNQUOTED_UPDATE = re.compile(r'\s*([A-Z]:\\(?:(?!\.exe\s)[^":])*\\Update\.exe)(?=\s)(.*)', re.IGNORECASE | re.DOTALL)
 
 
-def _is_discord_autostart(value):
-    """Discord's own Run value: a program in Discord's install folder, not just a text that mentions Discord.
+def _discord_program(value):
+    """'Discord.exe' or 'Update.exe' when this is Discord's own Run value, else None: a program in Discord's install folder, not just a text that mentions Discord.
     Until Dec 2026: "<root>\\Update.exe" --processStart Discord.exe
     Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
     The path may contain variables (%LOCALAPPDATA%): it is compared as written and expanded.
     """
     if not isinstance(value, str):
-        return False
+        return None
     same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
     root = str(discord_root())
     for text in (value, expand_variables(value)):
         program, rest = split_command(text) or ('', '')
         if program and same(program) == same(ntpath.join(root, 'Discord.exe')):
-            return True
+            return 'Discord.exe'
         if program and same(program) == same(ntpath.join(root, 'Update.exe')) and _STARTS_DISCORD.search(rest):
-            return True
-    return False
+            return 'Update.exe'
+    return None
+
+
+def _is_discord_autostart(value):
+    return _discord_program(value) is not None
 
 
 def _is_saved_discord_autostart(value):
@@ -197,8 +201,12 @@ def suppress_discord_autostart():
         return False
     value, kind = _reg_read(RUN_KEY, DISCORD_RUN)
     # Only for a verified Discord: discord_root() alone may be just the usual folder.
-    if kind not in (REG_SZ, REG_EXPAND_SZ) or verified_root() is None or not _is_discord_autostart(value):
+    root = verified_root() if kind in (REG_SZ, REG_EXPAND_SZ) else None
+    program = _discord_program(value) if root else None
+    if program is None:
         return False
+    if program == 'Update.exe' and not signed_by_discord(str(root / program)):
+        return False  # another app's updater in the same folder
     backup = _backup_file()
     backup.parent.mkdir(parents=True, exist_ok=True)
     # Always the latest Discord value, so a restore matches Discord's current setting.

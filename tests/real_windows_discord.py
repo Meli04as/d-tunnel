@@ -84,7 +84,7 @@ def observe():
     integration._reg_delete(integration.RUN_KEY, 'Discord')
     ps.launch_discord(USUAL, 9)  # a port nobody listens on
     start, seen, written, carried = time.monotonic(), None, None, False
-    while time.monotonic() - start < 120:
+    while time.monotonic() - start < 45:
         try:
             mains = ps._discord_mains(USUAL)
             kinds = sorted(ps._discord_kind(path) + (' tunnel' if line and ps.proxy_argument(9) in line else ' none')
@@ -104,20 +104,22 @@ def observe():
             print('      %5.1f s  start-at-login entry is back' % written, flush=True)
         time.sleep(1)
     if written is None:
-        print('      start-at-login entry not written within 120 s')
+        print('      start-at-login entry not written within 45 s')
     check('the started client carries our setting', carried)
 
 
 def quitting():
     control = subprocess.Popen(['cmd.exe', '/c', 'ping -n 120 ' + ps.LOOPBACK + ' >NUL'])
+    subprocess.Popen([str(PTB / 'DiscordPTB.exe'), '--processStart', 'DiscordPTB.exe'])
     try:
-        time.sleep(2)
+        time.sleep(15)
         check('Discord runs before it is closed', ps.discord_running(USUAL))
         start = time.monotonic()
         closed = ps.quit_discord(USUAL)
         check('closing Discord succeeds', closed is True, '%.1f s' % (time.monotonic() - start))
         left = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout.lower()
         check('no Discord.exe is left', '"discord.exe"' not in left)
+        check('a running PTB survives', '"discordptb.exe"' in left)
         check('an unrelated process survives', control.poll() is None and '"ping.exe"' in left)
     finally:
         subprocess.run(['taskkill.exe', '/PID', str(control.pid), '/T', '/F'], capture_output=True)

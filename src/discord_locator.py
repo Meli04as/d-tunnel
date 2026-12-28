@@ -25,6 +25,7 @@ HANDLER_KEY = r'Software\Classes\discord\shell\open\command'
 _LOCK = threading.Lock()
 _FOUND = {'root': None}  # only a verified folder
 SEARCH_SECONDS = 15  # for all sources together; one query alone may take 8
+USUAL_SECONDS = 8  # kept free for the usual folder, however slow the other sources were
 QUIET_SECONDS = 30  # after a search that found nothing: tray actions and the watch loop would repeat it
 _NOTHING = {'until': 0, 'stamps': None}
 _SEARCH = threading.local()  # .until: deadline of the search running in this thread
@@ -207,21 +208,34 @@ def programs(root):
     return [update] + clients if clients else []
 
 
-def _verified(root):
+def signed_by_discord(path):
+    try:
+        return _official(_file_facts(path))
+    except Exception:  # not readable is not proven
+        return False
+
+
+def _checked(root):
+    """programs(root) when all of them pass, else []. The list is read once: Discord may be updating itself."""
     files = programs(root)
     for path in files:
         facts = _file_facts(path)
         if not _official(facts):
-            return False
+            return []
         # Update.exe calls itself "Update" in every edition, so only the client can tell which one this is.
         if os.path.basename(path) == 'Discord.exe' and facts['product'] != PRODUCT:
-            return False
-    return bool(files)
+            return []
+    return files
+
+
+def _verified(root):
+    return bool(_checked(root))
 
 
 def verified_starter(root):
     """The program that starts the official Discord in this folder, or None when it does not pass the check."""
-    return Path(programs(root)[0]) if _verified(root) else None
+    files = _checked(root)
+    return Path(files[0]) if files else None
 
 
 def _search_windows():
@@ -235,8 +249,10 @@ def _search_windows():
 def _ask_sources():
     seen = set()
     for kind, source in _sources():
-        if _clock() >= _SEARCH.until:
-            break
+        if kind == 'usual folder':
+            _SEARCH.until = max(_SEARCH.until, _clock() + USUAL_SECONDS)
+        elif _clock() >= _SEARCH.until:
+            continue
         try:
             roots = [_clean_root(item) for item in source()]
         except Exception:  # missing, damaged, denied or too slow: the next source may still know
@@ -278,6 +294,8 @@ def _mac_installed(item):
     """False for copies that are not an installation: Discord's own updates, disk images, Trash, quarantine."""
     updates = Path.home() / 'Library/Application Support/discord'
     lower = lambda path: [part.lower() for part in path.parts[1:]]
+    if item.name.lower() != 'discord.app':  # its processes are recognised by this name
+        return False
     for path, own in ((item, updates), (item.resolve(), updates.resolve())):
         parts, inside = lower(path), lower(own)
         if parts[:len(inside)] == inside or parts[:1] == ['volumes'] or 'apptranslocation' in parts or \

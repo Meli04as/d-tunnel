@@ -304,7 +304,7 @@ class CacheTests(WindowsBase):
         self.add(CUSTOM, r'app-1.0.9\Discord.exe')
         self.assertNothing()
 
-    def test_deadline_for_the_whole_search(self):
+    def test_deadline_for_the_whole_search_never_costs_the_usual_folder(self):
         self.add(USUAL)
         asked = []
 
@@ -313,9 +313,14 @@ class CacheTests(WindowsBase):
             self.now += 6
             raise TimeoutError('synthetic')
         with patch.multiple(locator, _process_paths=slow, _reg_text=slow, _shortcut_target=slow):
-            self.assertNothing()
-        self.assertEqual(len(asked), 3)
-        self.assertEqual(self.checked, [])
+            self.assertEqual(locator.verified_root(), Path(USUAL))
+        self.assertEqual(len(asked), 3)  # after 15 s the other sources are skipped
+
+    def test_a_starter_that_arrives_during_the_check_is_not_started_unchecked(self):
+        lists = iter([[USUAL + r'\Update.exe'], [USUAL + r'\Discord.exe']])
+        with patch.object(locator, 'programs', lambda root: next(lists)), \
+                patch.object(locator, '_file_facts', return_value={'status': 'Valid', 'subject': SUBJECT, 'product': 'Update'}):
+            self.assertEqual(locator.verified_starter(USUAL), Path(USUAL + r'\Update.exe'))
 
     def test_a_query_gets_only_the_time_that_is_left(self):
         with patch.object(ps, 'powershell') as query:
@@ -475,6 +480,7 @@ class MacTests(unittest.TestCase):
     def test_copies_that_are_not_installations(self):
         for item in (self.home / 'Library/Application Support/discord/app-1.0.9/Discord.app',
                      Path('/Volumes/Discord/Discord.app'), self.home / '.Trash/Discord.app',
+                     Path('/Applications/Discord Stable.app'),  # its processes would not be recognised
                      Path('/Volumes/Disk/.Trashes/501/Discord.app'), self.home / '.Trashes/501/Discord.app',
                      Path('/private/var/folders/x/T/AppTranslocation/1/d/Discord.app')):
             with self.subTest(item=item):
@@ -563,17 +569,32 @@ class OwnershipTests(unittest.TestCase):
                         'CommandLine': line}
             rows = [row(1, 'app-1.0.9/Discord.exe', '--type=renderer'), row(2, 'app-1.0.9/Discord.exe'),
                     row(3, 'Update.exe', None), row(4, 'x/Discord.exe'), row(5, '../Other/Discord.exe'),
-                    dict(row(6, 'Discord.exe'), ExecutablePath=None)]
+                    dict(row(6, 'Discord.exe'), ExecutablePath=None), dict(row(7, 'Discord.exe'), ExecutablePath=None)]
+            native = {6: str(root / 'Discord.exe'), 7: None}  # Windows left both out of the query
             for gone, calls in (([False], 1), ([True] * 3 + [False], 2)):  # still there: a second round
                 clock = iter(range(0, 1000, 3))
                 with self.subTest(gone=gone), patch.object(ps, 'WINDOWS', True), \
                         patch.object(ps, 'headless', lambda: False), \
                         patch.object(ps, 'powershell', return_value=rows), \
+                        patch.object(client_identity, 'process_path', native.get), \
+                        patch.object(locator, 'signed_by_discord', return_value=True), \
                         patch.object(ps, 'run') as run, patch.object(ps, 'discord_running', side_effect=gone), \
                         patch.object(ps.time, 'monotonic', lambda: next(clock)), patch.object(ps.time, 'sleep'):
                     self.assertTrue(ps.quit_discord(root))
                 self.assertEqual([call[0][0] for call in run.call_args_list],
-                                 [['taskkill.exe', '/F', '/PID', '2', '/PID', '3', '/PID', '1']] * calls)
+                                 [['taskkill.exe', '/F', '/PID', '2', '/PID', '3', '/PID', '6', '/PID', '1']] * calls)
+
+    def test_another_apps_updater_in_the_same_folder_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            rows = [{'Name': name, 'ExecutablePath': str(Path(temp) / name), 'ProcessId': pid, 'CommandLine': ''}
+                    for pid, name in ((1, 'Update.exe'), (2, 'Discord.exe'))]
+            other = {'status': 'Valid', 'subject': 'CN=Other, O=Other', 'product': 'Update'}
+            for facts in (Mock(return_value=other), Mock(side_effect=RuntimeError('synthetic'))):
+                with self.subTest(facts=facts), patch.object(ps, 'WINDOWS', True), \
+                        patch.object(ps, 'powershell', return_value=rows), \
+                        patch.object(locator, '_file_facts', facts), patch.object(ps, 'run') as run:
+                    ps._end_discord_windows(Path(temp))
+                self.assertEqual(run.call_args[0][0], ['taskkill.exe', '/F', '/PID', '2'])
 
 
 class SuperviseTests(unittest.IsolatedAsyncioTestCase):

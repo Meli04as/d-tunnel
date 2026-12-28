@@ -33,7 +33,8 @@ class Base(unittest.TestCase):
             return self.reg.values.pop((key, name), None) is not None
         for name, target in (('WINDOWS', True), ('_reg_read', self.reg.read), ('_reg_set', self.reg.set),
                              ('_reg_delete', delete), ('state_root', lambda: self.folder),
-                             ('discord_root', lambda: ROOT), ('verified_root', lambda: Path(ROOT))):
+                             ('discord_root', lambda: ROOT), ('verified_root', lambda: Path(ROOT)),
+                             ('signed_by_discord', lambda path: True)):
             p = patch.object(integration, name, target)
             p.start()
             self.addCleanup(p.stop)
@@ -130,6 +131,15 @@ class TakeOverTests(Base):
                 integration.disable_autostart()
                 self.assertEqual(self.run_value(), value)
                 self.assertFalse((self.folder / BACKUP).exists())
+
+    def test_another_apps_updater_in_discords_folder_is_left_on(self):
+        with patch.object(integration, 'signed_by_discord', lambda path: False):
+            self.set_run(OLD)
+            integration.enable_autostart(EXE)
+            self.assertEqual(self.run_value(), OLD)
+            self.set_run(NEW)  # Discord.exe itself was verified with the folder
+            integration.enable_autostart(EXE)
+            self.assertIsNone(self.run_value())
 
     def test_a_value_discord_wrote_meanwhile_wins_over_the_backup(self):
         self.set_run(OLD)
