@@ -624,6 +624,19 @@ class OwnershipTests(unittest.TestCase):
                 self.assertEqual(run.call_args[0][0], ['taskkill.exe', '/F', '/PID', '2'])
 
 
+    def test_a_reading_without_an_answer_does_not_stop_the_closing(self):
+        late = subprocess.TimeoutExpired('synthetic', 8)
+        for readings, sweeps, expected in (([late, False], [None], True), ([late] * 3 + [False], [None, late], True),
+                                           ([late] * 50, [None, None], False)):
+            clock = iter(range(0, 1000, 3))
+            with self.subTest(readings=len(readings)), patch.object(ps, 'WINDOWS', True), \
+                    patch.object(ps, 'headless', lambda: False), \
+                    patch.object(ps, '_end_discord_windows', side_effect=sweeps) as sweep, \
+                    patch.object(ps, 'discord_running', side_effect=readings), \
+                    patch.object(ps.time, 'monotonic', lambda: next(clock)), patch.object(ps.time, 'sleep'):
+                self.assertIs(ps.quit_discord(Path('x')), expected)
+            self.assertEqual(sweep.call_count, len(sweeps))
+
     def test_one_certain_discord_outweighs_an_unanswered_updater(self):
         with tempfile.TemporaryDirectory() as temp:
             rows = [{'Name': name, 'ExecutablePath': str(Path(temp) / name), 'ProcessId': 1}

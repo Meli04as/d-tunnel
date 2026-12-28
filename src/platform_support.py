@@ -549,12 +549,18 @@ def quit_discord(root, timeout=20):
     end = time.monotonic() + timeout
     swept = False
     while time.monotonic() < end:
-        if not discord_running(root):
-            return True
+        try:
+            if not discord_running(root):
+                return True
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            pass  # unknown is not "closed": ask again until the time is up, Discord may already be gone
         if not swept and time.monotonic() > end - timeout / 2:
             swept = True
             if WINDOWS:  # one that was just being started when the list was read
-                _end_discord_windows(root)
+                try:
+                    _end_discord_windows(root)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                    pass
                 continue
             # A Discord started without the tunnel can leave its own updater (separate process and window,
             # not covered by "Quit") hanging on an unreachable update server; end that one as well.
