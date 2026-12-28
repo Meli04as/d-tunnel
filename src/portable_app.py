@@ -1157,15 +1157,21 @@ def uninstall(from_tray=False):
                 raise RuntimeError("D-Tunnel Çöp Sepeti'ne taşınamadı; kaldırma tamamlanmadı. Yeniden deneyin ya da "
                                    "D-Tunnel'ı kapatıp Uygulamalar klasöründen Çöp Sepeti'ne sürükleyin.") from None
         for item in folders:
-            backups = item / 'onceki-surumler.noindex'  # kept old versions of the app: to the Trash as well
+            backups = item / 'onceki-surumler.noindex'
             if backups.is_dir() and not backups.is_symlink():
-                try:
-                    _trash(backups)
+                try:  # kept old versions of the app go to the Trash as well; anything else in there stays
+                    for kept in list(backups.iterdir()):
+                        if not kept.is_symlink() and helper_guard.our_bundle(kept):
+                            _trash(kept)
                 except Exception as error:
                     log.info('uninstall: kept versions not moved to the Trash (%s)', type(error).__name__)
                     raise RuntimeError("D-Tunnel'ın sakladığı eski sürümler Çöp Sepeti'ne taşınamadı; kaldırma "
                                        "tamamlanmadı. Yeniden deneyin ya da şu klasörü kendiniz silin:\n" +
                                        str(backups)) from None
+                try:
+                    backups.rmdir()  # only succeeds when it is empty
+                except OSError:
+                    pass
         for item in folders:
             for name in ('installation.json', 'status.json', 'status.tmp', 'tunnel.log', 'tunnel.log.1',
                          'tunnel.log.eski', 'runtime.lock', 'app.lock', 'istek-ac.txt', 'istek-kapat.txt',
@@ -1176,7 +1182,7 @@ def uninstall(from_tray=False):
                 except OSError:
                     pass
             updates = item / 'guncelleme'
-            if updates.is_dir():
+            if updates.is_dir() and not updates.is_symlink():  # never follow a link into another folder
                 if (updates / 'mnt').is_dir():
                     _quiet(subprocess.run, ['/usr/bin/hdiutil', 'detach', str(updates / 'mnt'), '-force'],
                            capture_output=True, timeout=60)

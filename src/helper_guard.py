@@ -107,7 +107,7 @@ BUNDLED = 'Contents/Frameworks/byedpi/ciadpi'
 BUNDLE_IDS = ('app.dtunnel', 'local.discordtunnel.pilot')  # now, and before 0.5.0
 
 
-def _our_bundle(bundle):
+def our_bundle(bundle):
     """The package names itself D-Tunnel in its Info.plist; a similar folder or file name is not enough."""
     try:
         with open(bundle / 'Contents/Info.plist', 'rb') as source:
@@ -122,7 +122,7 @@ def _ours(path, binary, backup_dir):
         return False
     try:
         path = Path(path).resolve()
-        if not _our_bundle(path.parents[3]):
+        if not our_bundle(path.parents[3]):
             return False
         if binary is not None and path == Path(binary).resolve():
             return True
