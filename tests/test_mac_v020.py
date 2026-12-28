@@ -3,6 +3,7 @@ import os; os.environ['DT_HEADLESS'] = '1'  # never open windows or close the re
 Never touches the real ~/Library/LaunchAgents, ~/Applications, Discord or the network."""
 import json
 import plistlib
+import shutil
 import sys
 import tempfile
 import unittest
@@ -122,17 +123,144 @@ class MacV020Tests(unittest.TestCase):
 
     def test_uninstall_trashes_app_removes_agent_and_state_only(self):
         self.seed_installed()
+        for name in ('hata-raporu.json', 'discord-dock.txt', 'dock-gizle.js', 'tunnel.log.eski'):
+            (app.state_root() / name).write_text('x')
+        self.keep_version()
+        (app.state_root() / 'tarayici-profili').mkdir()  # the browser profile is user data: kept
         keep = self.home / 'Applications/Other.app'
         keep.mkdir(parents=True)
         trashed = []
-        with patch('portable_app.ask', return_value=True), patch('portable_app._trash', side_effect=trashed.append), \
+        with patch('portable_app.ask', return_value=True), patch('portable_app._trash', side_effect=lambda p: (trashed.append(p), shutil.move(p, self.temp.name))), \
                 patch('portable_app.show'), patch('portable_app.quit_discord') as quit_:
             self.assertTrue(app.uninstall())
-        self.assertEqual([p.name for p in trashed], ['D-Tunnel.app'])
+        self.assertEqual([p.name for p in trashed], ['D-Tunnel.app', 'D-Tunnel.app.previous-1'])
+        self.assertEqual([p.name for p in app.state_root().iterdir()], ['tarayici-profili'])
         self.assertFalse(self.agent().exists())
         self.assertFalse((app.state_root() / 'installation.json').exists())
         self.assertTrue(keep.exists() and self.discord.exists())
         quit_.assert_not_called()
+
+    def test_install_and_uninstall_stop_leftover_helpers_first(self):
+        # Before the old bundle moves: afterwards its helper cannot be identified any more.
+        helper = self.home / 'Applications/D-Tunnel.app' / app.helper_guard.BUNDLED
+        steps, copy = [], app.copy_mac_bundle
+        with patch('portable_app.stop_orphan_helpers', side_effect=lambda path: steps.append(path)), \
+                patch('portable_app.copy_mac_bundle', side_effect=lambda *a: (steps.append('copy'), copy(*a))):
+            self.install([False, False])
+            self.assertEqual(steps, [helper, 'copy'])
+            steps.clear()
+            with patch('portable_app.ask', return_value=True), patch('portable_app.show'), \
+                    patch('portable_app._trash', side_effect=lambda path: steps.append(path.name)):
+                app.uninstall()
+        self.assertEqual(steps, [helper, 'D-Tunnel.app'])
+
+    def test_uninstall_from_the_menu_leaves_no_folder(self):
+        for browser_profile in (False, True):
+            with self.subTest(browser_profile=browser_profile):
+                folder = app.state_root()
+                folder.mkdir(parents=True)
+                app.write_marker(folder / 'installation.json')
+                if browser_profile:
+                    (folder / 'tarayici-profili').mkdir()
+                actions = {}
+
+                class FakeTray:
+                    state = text = ''
+
+                    def __init__(self, version, menu, *_):
+                        actions.update(menu)
+
+                    def set(self, *_): pass
+
+                    def notify(self, *_): pass
+
+                    def run(self, worker): worker()
+
+                async def tunnel(autostart, ui, stop):
+                    app.status_write(folder, 'running')
+                    actions['uninstall']()  # the menu item, while the tunnel runs
+                    self.assertTrue(stop.is_set())
+                    app.status_write(folder, 'closed')  # what supervise() does last
+                with patch('portable_app.Tray', FakeTray), patch('portable_app.supervise', tunnel), \
+                        patch('portable_app.error_report.init'), patch('portable_app.error_report.install_hooks'), \
+                        patch('portable_app.threading.Thread'), patch('portable_app.restore_dock_patch'), \
+                        patch('portable_app.installed_browsers', return_value=[]), \
+                        patch('portable_app.ask', return_value=True), patch('portable_app.show'):
+                    app.run_app()
+                self.assertEqual([p.name for p in folder.iterdir()] if folder.exists() else None,
+                                 ['tarayici-profili'] if browser_profile else None)
+
+    def test_uninstall_that_cannot_move_the_app_says_so_and_can_be_repeated(self):
+        self.seed_installed()
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show') as show, \
+                patch('portable_app._trash', side_effect=RuntimeError('synthetic')):
+            with self.assertRaises(RuntimeError) as caught:
+                app.uninstall()
+        self.assertIn('tamamlanmadı', str(caught.exception))
+        show.assert_not_called()
+        self.assertTrue((app.state_root() / 'installation.json').exists())
+
+    def test_uninstall_reports_kept_versions_that_cannot_be_moved(self):
+        self.seed_installed()
+        self.keep_version()
+
+        def trash(path):
+            if '.previous-' in path.name:
+                raise RuntimeError('synthetic')
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show') as show, \
+                patch('portable_app._trash', side_effect=trash):
+            with self.assertRaises(RuntimeError) as caught:
+                app.uninstall()
+        self.assertIn('eski sürümler', str(caught.exception))
+        self.assertNotIn('silin', str(caught.exception))  # the folder may hold other files
+        show.assert_not_called()
+        self.assertTrue((app.state_root() / 'installation.json').exists())
+
+    def keep_version(self, name='D-Tunnel.app.previous-1', bundle_id='app.dtunnel'):
+        kept = app.state_root() / 'onceki-surumler.noindex' / name
+        (kept / 'Contents').mkdir(parents=True)
+        (kept / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': bundle_id}))
+        return kept
+
+    def test_uninstall_leaves_other_things_next_to_kept_versions(self):
+        self.seed_installed()
+        ours, other = self.keep_version(), self.keep_version('Other.app', 'example.other')
+        (ours.parent / 'notlarim.txt').write_text('x')
+        trashed = []
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show'), \
+                patch('portable_app._trash', side_effect=trashed.append):
+            app.uninstall()
+        self.assertEqual([p.name for p in trashed], ['D-Tunnel.app', ours.name])
+        self.assertTrue(other.is_dir() and (ours.parent / 'notlarim.txt').is_file())
+
+    def test_uninstall_does_not_follow_a_linked_download_folder(self):
+        self.seed_installed()
+        elsewhere = self.home / 'baska'
+        elsewhere.mkdir()
+        (elsewhere / 'DTunnel-Mac-9.9.9.dmg').write_text('x')
+        (app.state_root() / 'guncelleme').symlink_to(elsewhere)
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show'), patch('portable_app._trash'):
+            app.uninstall()
+        self.assertTrue((elsewhere / 'DTunnel-Mac-9.9.9.dmg').is_file())
+
+    def test_uninstall_removes_only_our_downloads(self):
+        self.seed_installed()
+        updates = app.state_root() / 'guncelleme'
+        for foreign in (False, True):
+            updates.mkdir(parents=True, exist_ok=True)
+            app.write_marker(app.state_root() / 'installation.json')
+            for name in ('DTunnel-Mac-9.9.9.dmg', 'DTunnel-Mac-9.9.9.dmg.part') + (('notlarim.txt',) if foreign else ()):
+                (updates / name).write_text('x')
+            with patch('portable_app.ask', return_value=True), patch('portable_app.show'), patch('portable_app._trash'):
+                app.uninstall()
+            self.assertEqual([p.name for p in updates.iterdir()] if updates.exists() else None,
+                             ['notlarim.txt'] if foreign else None)
+
+    def test_uninstall_without_our_marker_stops_no_process(self):
+        with patch('portable_app.ask', return_value=True), patch('portable_app.show'), \
+                patch('portable_app.stop_orphan_helpers') as stop:
+            app.uninstall()
+        stop.assert_not_called()
 
     def test_uninstall_declined_changes_nothing(self):
         self.seed_installed()

@@ -27,6 +27,7 @@ class SelfRepairTests(unittest.IsolatedAsyncioTestCase):
             m['start_owned_upstream'].side_effect = [(first, 1), (second, 2)]
             await app.supervise()
             self.assertEqual(m['start_owned_upstream'].await_count, 2)
+            m['stop_owned'].assert_any_call(first)  # its guard is let go
             m['quit_discord'].assert_not_called()
             m['launch_discord'].assert_called_once()
 
