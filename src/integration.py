@@ -93,7 +93,7 @@ _OTHER_EDITION = re.compile(r'[\\/]Discord(?:PTB|Canary|Development)[\\/]', re.I
 _UNQUOTED_UPDATE = re.compile(r'\s*([A-Z]:\\(?:(?!\.exe\s)[^":])*\\Update\.exe)(?=\s)(.*)', re.IGNORECASE | re.DOTALL)
 
 
-def _discord_program(value):
+def _discord_program(value, root=None):
     """'Discord.exe' or 'Update.exe' when this is Discord's own Run value, else None: a program in Discord's install folder, not just a text that mentions Discord.
     Until Dec 2026: "<root>\\Update.exe" --processStart Discord.exe
     Newer installs: "<root>\\Discord.exe" --processStart Discord.exe --process-start-args "--start-inactive"
@@ -102,7 +102,7 @@ def _discord_program(value):
     if not isinstance(value, str):
         return None
     same = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
-    root = str(discord_root())
+    root = str(root or discord_root())
     for text in (value, expand_variables(value)):
         program, rest = split_command(text) or ('', '')
         if program and same(program) == same(ntpath.join(root, 'Discord.exe')):
@@ -117,12 +117,16 @@ def _is_discord_autostart(value):
 
 
 def _is_verified_autostart(value, root):
-    """The same, and the program behind it is the official one right now (another client or another app's
-    updater may have replaced it). Needed before the live entry is removed or replaces the saved one."""
-    program = _discord_program(value)
+    """The same, and exactly the program it names is there and official right now (a failed Discord update can
+    take it away, another client or another app's updater can replace it). Needed before the live entry is
+    removed or replaces the saved one. No answer from Windows counts as no."""
+    program = _discord_program(value, root)
     if program == 'Update.exe':
         return signed_by_discord(str(root / program))
-    return program is not None and verified_starter(str(root)) is not None
+    try:
+        return program is not None and verified_starter(str(root)) == root / program
+    except Exception:
+        return False
 
 
 def _is_saved_discord_autostart(value):

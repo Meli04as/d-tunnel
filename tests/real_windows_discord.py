@@ -108,10 +108,12 @@ def observe():
     check('the started client carries our setting', carried)
 
 
-def pids(name):
-    rows = subprocess.run(['tasklist.exe', '/FI', 'IMAGENAME eq ' + name, '/FO', 'CSV', '/NH'],
-                          capture_output=True, text=True).stdout.splitlines()
-    return {row.split('","')[1] for row in rows if row.startswith('"')}
+def main_pids(name):
+    """Electron's helpers come and go by themselves, so only the main process says something."""
+    rows = ps.powershell("@(Get-CimInstance Win32_Process -Filter \"Name='" + name + "'\" | "
+                         'Select-Object ProcessId,CommandLine) | ConvertTo-Json -Compress') or []
+    return {row['ProcessId'] for row in ([rows] if isinstance(rows, dict) else rows)
+            if '--type=' not in (row['CommandLine'] or '')}
 
 
 def quitting():
@@ -119,7 +121,7 @@ def quitting():
     subprocess.Popen([str(PTB / 'DiscordPTB.exe'), '--processStart', 'DiscordPTB.exe'])
     try:
         time.sleep(15)
-        before = pids('DiscordPTB.exe')
+        before = main_pids('DiscordPTB.exe')
         check('PTB runs before Discord is closed', bool(before))
         check('Discord runs before it is closed', ps.discord_running(USUAL))
         start = time.monotonic()
@@ -127,7 +129,7 @@ def quitting():
         check('closing Discord succeeds', closed is True, '%.1f s' % (time.monotonic() - start))
         left = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout.lower()
         check('no Discord.exe is left', '"discord.exe"' not in left)
-        check('every PTB process survives', before <= pids('DiscordPTB.exe'))
+        check('PTB survives', bool(before & main_pids('DiscordPTB.exe')))
         check('an unrelated process survives', control.poll() is None and '"ping.exe"' in left)
     finally:
         subprocess.run(['taskkill.exe', '/PID', str(control.pid), '/T', '/F'], capture_output=True)

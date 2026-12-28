@@ -178,14 +178,18 @@ def discord_running(root):
                           ' | ConvertTo-Json -Compress') or []
         if isinstance(rows, dict):
             rows = [rows]
-        for row in rows:
-            path = _program_of(row)
-            if not path:
-                if not process_alive(row['ProcessId']):
-                    continue
-                raise RuntimeError('Uygulama kimliği okunamadı; çalışan uygulama korunuyor.')
-            if _is_discord_process(root, path, row['Name']):
-                return True
+        unknown = None
+        for row in rows:  # one certain Discord is enough, whatever could not be read next to it
+            try:
+                path = _program_of(row)
+                if path and _is_discord_process(root, path, row['Name']):
+                    return True
+                if not path and process_alive(row['ProcessId']):
+                    raise RuntimeError('Uygulama kimliği okunamadı; çalışan uygulama korunuyor.')
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                unknown = error
+        if unknown is not None:
+            raise unknown
         return False
     result = run(['/usr/bin/pgrep', '-f', r'/Discord[.]app/Contents/'])
     if result.returncode not in (0, 1):

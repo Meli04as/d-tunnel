@@ -210,7 +210,14 @@ def status_write(folder, state, **fields):
     temp.replace(target)
 
 
-CURRENT = {'port': None, 'loop': None}  # tunnel port/loop while running (for the tunnel browsers)
+CURRENT = {'port': None, 'loop': None, 'root': None}  # while the tunnel runs: its port, loop and Discord
+
+
+def session_discord():
+    """The Discord this tunnel was started for; a new search could name another copy in the meantime."""
+    return CURRENT['root'] or discord_root()
+
+
 SETTINGS_LOCK = threading.Lock()
 DIRECT_READS = 5  # certain readings in a row (about half a minute) before Discord counts as untunnelled
 REASK = threading.Event()  # icon clicked again: the "Discord without tunnel" question may come back
@@ -369,7 +376,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                                    'Sorun raporu için D-Tunnel\'i yeniden açıp tepsi menüsünü kullanın.')
             server = await asyncio.start_server(proxy.handle, LOOPBACK, 0, limit=16384)
             port = server.sockets[0].getsockname()[1]
-            CURRENT['port'] = port
+            CURRENT['port'], CURRENT['root'] = port, root
             CURRENT['loop'] = asyncio.get_running_loop()
             await asyncio.to_thread(launch_discord, root, port, distribution)
             log.info('Discord launched through tunnel%s', ' (2.0)' if distribution else '')
@@ -526,7 +533,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                         except (asyncio.TimeoutError, TimeoutError):
                             pass  # Discord may still hold connections; they are closed below
                 finally:
-                    CURRENT['port'] = CURRENT['loop'] = None
+                    CURRENT['port'] = CURRENT['loop'] = CURRENT['root'] = None
                     await stop_general()
                     try:
                         await asyncio.wait_for(proxy.close(), 3)
@@ -1580,8 +1587,8 @@ def run_app(autostart=False):
                         'stop': stop_tunnel, 'browser': tunnel_browser, 'close_all': close_all,
                         'copied': open_copied_link, 'choose_browser': choose_browser,
                         'general': general_browser, 'general_off': general_off,
-                        'show_discord': lambda: show_discord(discord_root(), CURRENT['port']),
-                        'hide_discord': lambda: hide_discord(discord_root()),
+                        'show_discord': lambda: show_discord(session_discord(), CURRENT['port']),
+                        'hide_discord': lambda: hide_discord(session_discord()),
                         'dock': toggle_dock_hidden, 'dock_on': lambda: bool(settings().get('dock_gizle')),
                         'dock_needs_permission': lambda: (not WINDOWS and bool(settings().get('dock_gizle'))
                                                           and _quiet(discord_data_readable) is False),
@@ -1619,7 +1626,7 @@ def run_app(autostart=False):
                     if app['running']:
                         REASK.set()
                         if not WINDOWS:
-                            _quiet(show_discord, discord_root(), CURRENT['port'])
+                            _quiet(show_discord, session_discord(), CURRENT['port'])
                     else:
                         wake.set()
                 elif what == 'kapat':

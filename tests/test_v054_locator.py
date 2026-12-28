@@ -1,6 +1,7 @@
 import os; os.environ['DT_HEADLESS'] = '1'  # never open windows during tests
 """0.5.4: finding the official Discord. Runs on every system: files, registry, processes, shortcuts and
 LaunchServices are all replaced, nothing real is read. All paths are synthetic."""
+import subprocess
 import sys
 import tempfile
 import threading
@@ -623,7 +624,29 @@ class OwnershipTests(unittest.TestCase):
                 self.assertEqual(run.call_args[0][0], ['taskkill.exe', '/F', '/PID', '2'])
 
 
+    def test_one_certain_discord_outweighs_an_unanswered_updater(self):
+        with tempfile.TemporaryDirectory() as temp:
+            rows = [{'Name': name, 'ExecutablePath': str(Path(temp) / name), 'ProcessId': 1}
+                    for name in ('Update.exe', 'Discord.exe')]
+            with patch.object(ps, 'WINDOWS', True), patch.object(locator, '_ANSWERS', {}), \
+                    patch.object(locator, '_file_facts', side_effect=subprocess.TimeoutExpired('synthetic', 8)):
+                for order in (rows, rows[::-1]):
+                    with patch.object(ps, 'powershell', return_value=order):
+                        self.assertIs(ps.discord_running(Path(temp)), True)
+                with patch.object(ps, 'powershell', return_value=rows[:1]):
+                    self.assertRaises(subprocess.TimeoutExpired, ps.discord_running, Path(temp))
+
+
 class SuperviseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tray_actions_stay_with_the_discord_of_this_tunnel(self):
+        seen = []
+        with ExitStack() as stack:
+            m = lifecycle_patches(stack, running=[False, True] + [False] * 20, clock=range(0, 1000, 7))
+            m['launch_discord'].side_effect = lambda *_: seen.append(app.session_discord())
+            stack.enter_context(patch('portable_app.discord_root', side_effect=[Path('first'), Path('second')]))
+            await app.supervise()
+            self.assertEqual((seen, app.session_discord()), ([Path('first')], Path('second')))
+
     async def test_absent_discord_is_reported_before_the_network_test(self):
         with ExitStack() as stack:
             m = lifecycle_patches(stack, running=[False])

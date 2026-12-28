@@ -3,6 +3,7 @@ import os; os.environ['DT_HEADLESS'] = '1'  # never open windows during tests
 the real registry, Discord and the real state folder are never read. All paths are synthetic."""
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -151,11 +152,20 @@ class TakeOverTests(Base):
         self.assertEqual(self.run_value(), OLD)
         self.assertTrue((self.folder / BACKUP).exists())
 
-    def test_a_replaced_client_keeps_its_entry(self):  # the folder was verified earlier, the program is new
-        with patch.object(integration, 'verified_starter', lambda root: None):
-            self.set_run(NEW)
-            integration.enable_autostart(EXE)
-            self.assertEqual(self.run_value(), NEW)
+    def test_an_entry_whose_program_is_not_proven_stays_and_the_saved_one_too(self):
+        def no_answer(root):
+            raise subprocess.TimeoutExpired('synthetic', 8)
+        self.set_run(OLD)
+        integration.enable_autostart(EXE)
+        saved = (self.folder / BACKUP).read_text(encoding='utf-8')
+        for name, starter in (('replaced client', lambda root: None), ('no answer', no_answer),
+                              # rolled back Discord update: only the old Update.exe is there and in order
+                              ('missing program', lambda root: Path(root) / 'Update.exe')):
+            with self.subTest(name), patch.object(integration, 'verified_starter', starter):
+                self.set_run(NEW)
+                integration.enable_autostart(EXE)  # never fails halfway
+                self.assertEqual(self.run_value(), NEW)
+                self.assertEqual((self.folder / BACKUP).read_text(encoding='utf-8'), saved)
 
     def test_a_value_discord_wrote_meanwhile_wins_over_the_backup(self):
         self.set_run(OLD)
