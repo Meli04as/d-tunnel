@@ -506,7 +506,9 @@ class AutostartTests(unittest.TestCase):
         p = patch('integration.state_root', return_value=Path(self.temp.name)); p.start(); self.addCleanup(p.stop)
         p = patch('integration.discord_root', return_value='C:\\Users\\synthetic\\AppData\\Local\\Discord')
         p.start(); self.addCleanup(p.stop)
-        p = patch('integration.verified_root', return_value=Path('synthetic')); p.start(); self.addCleanup(p.stop)
+        root = Path('C:\\Users\\synthetic\\AppData\\Local\\Discord')
+        for name, value in (('verified_root', root), ('signed_by_discord', True)):  # no real query
+            p = patch('integration.' + name, return_value=value); p.start(); self.addCleanup(p.stop)
 
     def test_enable_takes_over_and_disable_restores(self):
         integration.enable_autostart(Path('C:/synthetic/DTunnel.exe'))
