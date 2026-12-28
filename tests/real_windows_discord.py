@@ -108,18 +108,26 @@ def observe():
     check('the started client carries our setting', carried)
 
 
+def pids(name):
+    rows = subprocess.run(['tasklist.exe', '/FI', 'IMAGENAME eq ' + name, '/FO', 'CSV', '/NH'],
+                          capture_output=True, text=True).stdout.splitlines()
+    return {row.split('","')[1] for row in rows if row.startswith('"')}
+
+
 def quitting():
     control = subprocess.Popen(['cmd.exe', '/c', 'ping -n 120 ' + ps.LOOPBACK + ' >NUL'])
     subprocess.Popen([str(PTB / 'DiscordPTB.exe'), '--processStart', 'DiscordPTB.exe'])
     try:
         time.sleep(15)
+        before = pids('DiscordPTB.exe')
+        check('PTB runs before Discord is closed', bool(before))
         check('Discord runs before it is closed', ps.discord_running(USUAL))
         start = time.monotonic()
         closed = ps.quit_discord(USUAL)
         check('closing Discord succeeds', closed is True, '%.1f s' % (time.monotonic() - start))
         left = subprocess.run(['tasklist.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout.lower()
         check('no Discord.exe is left', '"discord.exe"' not in left)
-        check('a running PTB survives', '"discordptb.exe"' in left)
+        check('every PTB process survives', before <= pids('DiscordPTB.exe'))
         check('an unrelated process survives', control.poll() is None and '"ping.exe"' in left)
     finally:
         subprocess.run(['taskkill.exe', '/PID', str(control.pid), '/T', '/F'], capture_output=True)

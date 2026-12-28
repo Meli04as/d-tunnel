@@ -208,9 +208,23 @@ def programs(root):
     return [update] + clients if clients else []
 
 
+_ANSWERS = {}  # program -> (its time stamp, official): asked again and again while an updater runs
+
+
+def official_program(path):
+    """Whether Discord Inc. signed this program. Raises when Windows gives no answer."""
+    stamp = _stamp(path)
+    if stamp is None or _ANSWERS.get(path, (None,))[0] != stamp:
+        try:
+            _ANSWERS[path] = stamp, _official(_file_facts(path))
+        except (KeyError, TypeError, ValueError):  # a damaged answer is no answer
+            raise RuntimeError('Program imzası okunamadı.') from None
+    return _ANSWERS[path][1]
+
+
 def signed_by_discord(path):
     try:
-        return _official(_file_facts(path))
+        return official_program(path)
     except Exception:  # not readable is not proven
         return False
 
@@ -264,8 +278,8 @@ def _ask_sources():
             try:
                 if _verified(root):
                     return kind, Path(root)
-            except Exception:
-                continue
+            except Exception:  # no answer: the usual folder gets another try with its own time
+                seen.discard(ntpath.normcase(root))
     return None
 
 
@@ -294,7 +308,7 @@ def _mac_installed(item):
     """False for copies that are not an installation: Discord's own updates, disk images, Trash, quarantine."""
     updates = Path.home() / 'Library/Application Support/discord'
     lower = lambda path: [part.lower() for part in path.parts[1:]]
-    if item.name.lower() != 'discord.app':  # its processes are recognised by this name
+    if item.name != 'Discord.app':  # its processes are recognised by this name
         return False
     for path, own in ((item, updates), (item.resolve(), updates.resolve())):
         parts, inside = lower(path), lower(own)

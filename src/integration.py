@@ -13,7 +13,7 @@ import sys
 import threading
 from pathlib import Path
 
-from discord_locator import expand_variables, has_variable, signed_by_discord, split_command, verified_root
+from discord_locator import expand_variables, has_variable, signed_by_discord, split_command, verified_root, verified_starter
 from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -116,6 +116,15 @@ def _is_discord_autostart(value):
     return _discord_program(value) is not None
 
 
+def _is_verified_autostart(value, root):
+    """The same, and the program behind it is the official one right now (another client or another app's
+    updater may have replaced it). Needed before the live entry is removed or replaces the saved one."""
+    program = _discord_program(value)
+    if program == 'Update.exe':
+        return signed_by_discord(str(root / program))
+    return program is not None and verified_starter(str(root)) is not None
+
+
 def _is_saved_discord_autostart(value):
     """A value from our own backup file. Discord may have moved since, so the folder does not matter here,
     only the program: Discord.exe, or Update.exe that starts it. Never another edition."""
@@ -202,11 +211,8 @@ def suppress_discord_autostart():
     value, kind = _reg_read(RUN_KEY, DISCORD_RUN)
     # Only for a verified Discord: discord_root() alone may be just the usual folder.
     root = verified_root() if kind in (REG_SZ, REG_EXPAND_SZ) else None
-    program = _discord_program(value) if root else None
-    if program is None:
+    if root is None or not _is_verified_autostart(value, root):
         return False
-    if program == 'Update.exe' and not signed_by_discord(str(root / program)):
-        return False  # another app's updater in the same folder
     backup = _backup_file()
     backup.parent.mkdir(parents=True, exist_ok=True)
     # Always the latest Discord value, so a restore matches Discord's current setting.
@@ -243,7 +249,7 @@ def restore_discord_autostart():
     current, current_kind = _reg_read(RUN_KEY, DISCORD_RUN)
     if current_kind is None:
         _reg_set(RUN_KEY, DISCORD_RUN, value, kind)  # raises -> backup kept for next try
-    elif current_kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_discord_autostart(current):
+    elif current_kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_verified_autostart(current, Path(discord_root())):
         return False  # another program uses the name: leave it alone and keep the user's value in the backup
     backup.unlink()
     return True

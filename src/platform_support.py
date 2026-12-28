@@ -77,15 +77,16 @@ DISCORD_TEAM_ID = '53Q6R32WPB'
 _signed_bundles = {}  # bundle and its time stamp -> (official, when a "no" is checked again)
 
 
-def mac_signed_discord(bundle):
+def mac_signed_discord(bundle, fresh=False):
     """True if bundle is official Discord (strict signature, Discord Inc. team, not PTB or Canary). Cached;
-    a "no" only for a short time, it may have been read while the app was still being copied."""
+    a "no" only for a short time, it may have been read while the app was still being copied.
+    fresh: check again now, as before every start (a changed file need not change the time stamp)."""
     try:
         key = (str(bundle), (bundle / 'Contents/_CodeSignature/CodeResources').stat().st_mtime_ns)
     except OSError:
         return False
     ok, until = _signed_bundles.get(key, (False, 0))
-    if not ok and time.monotonic() >= until:
+    if fresh or not ok and time.monotonic() >= until:
         ok = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(bundle)], timeout=60).returncode == 0
         if ok:
             info = run(['/usr/bin/codesign', '-dv', str(bundle)], timeout=20)
@@ -164,6 +165,12 @@ def _program_of(row):
     return process_path(row['ProcessId'])
 
 
+def _is_discord_process(root, path, name):
+    """One answer for "is it running" and "end it". Many apps have an "Update.exe": that one must prove itself."""
+    from discord_locator import official_program  # imported here: the locator uses this module
+    return owned_discord(root, path, name) and (name.lower() != 'update.exe' or official_program(path))
+
+
 def discord_running(root):
     if WINDOWS:
         rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR "
@@ -177,7 +184,7 @@ def discord_running(root):
                 if not process_alive(row['ProcessId']):
                     continue
                 raise RuntimeError('Uygulama kimliği okunamadı; çalışan uygulama korunuyor.')
-            if owned_discord(root, path, row['Name']):
+            if _is_discord_process(root, path, row['Name']):
                 return True
         return False
     result = run(['/usr/bin/pgrep', '-f', r'/Discord[.]app/Contents/'])
@@ -412,7 +419,7 @@ def launch_discord(root, port, distribution=None):
             args.append('--distribution=phoenix')
         args += ['--processStart', 'Discord.exe', '--process-start-args', proxy_argument(port)]
     else:
-        if not mac_signed_discord(root):
+        if not mac_signed_discord(root, fresh=True):
             if discord_absent(root):
                 raise RuntimeError(DISCORD_ABSENT)
             raise RuntimeError('Discord uygulama imzası doğrulanamadı.')
@@ -513,14 +520,14 @@ def _end_discord_windows(root):
     a browser that Discord opened from a link belongs to that tree too."""
     rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR Name='Update.exe'\" | "
                       'Select-Object Name,ExecutablePath,ProcessId,CommandLine) | ConvertTo-Json -Compress') or []
-    from discord_locator import signed_by_discord  # imported here: the locator uses this module
     found = []
     for row in [rows] if isinstance(rows, dict) else rows:
         path = _program_of(row)
-        # Many apps have an "Update.exe": that one must prove itself, wherever it is.
-        if path and owned_discord(root, path, row['Name']) and \
-                (row['Name'].lower() != 'update.exe' or signed_by_discord(path)):
-            found.append(row)
+        try:
+            if path and _is_discord_process(root, path, row['Name']):
+                found.append(row)
+        except Exception:  # an updater without an answer is not proven to be Discord's
+            continue
     rows = found
     rows.sort(key=lambda row: '--type=' in (row.get('CommandLine') or ''))
     if rows:

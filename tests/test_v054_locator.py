@@ -316,6 +316,19 @@ class CacheTests(WindowsBase):
             self.assertEqual(locator.verified_root(), Path(USUAL))
         self.assertEqual(len(asked), 3)  # after 15 s the other sources are skipped
 
+    def test_usual_folder_gets_another_try_when_its_first_check_had_no_answer(self):
+        self.add(USUAL)
+        self.processes = [USUAL + r'\Discord.exe']
+        answers = iter([TimeoutError('synthetic')])
+
+        def facts(path):
+            for error in answers:
+                self.now += 20
+                raise error
+            return self.facts(path)
+        with patch.object(locator, '_file_facts', facts):
+            self.assertEqual(locator.verified_root(), Path(USUAL))
+
     def test_a_starter_that_arrives_during_the_check_is_not_started_unchecked(self):
         lists = iter([[USUAL + r'\Update.exe'], [USUAL + r'\Discord.exe']])
         with patch.object(locator, 'programs', lambda root: next(lists)), \
@@ -480,7 +493,7 @@ class MacTests(unittest.TestCase):
     def test_copies_that_are_not_installations(self):
         for item in (self.home / 'Library/Application Support/discord/app-1.0.9/Discord.app',
                      Path('/Volumes/Discord/Discord.app'), self.home / '.Trash/Discord.app',
-                     Path('/Applications/Discord Stable.app'),  # its processes would not be recognised
+                     Path('/Applications/Discord Stable.app'), Path('/Applications/discord.app'),  # its processes would not be recognised
                      Path('/Volumes/Disk/.Trashes/501/Discord.app'), self.home / '.Trashes/501/Discord.app',
                      Path('/private/var/folders/x/T/AppTranslocation/1/d/Discord.app')):
             with self.subTest(item=item):
@@ -517,12 +530,17 @@ class MacSignatureTests(unittest.TestCase):
                 ps._signed_bundles.clear()
                 self.assertIs(ps.mac_signed_discord(self.app), expected)
 
-    def test_search_and_launch_share_one_check(self):
-        with self.codesign(self.GOOD) as run, patch.object(ps.subprocess, 'Popen') as popen:
-            self.assertTrue(ps.mac_signed_discord(self.app))
-            ps.launch_discord(self.app, 54321)
-        popen.assert_called_once()
-        self.assertEqual(sum('--verify' in call[0][0] for call in run.call_args_list), 1)
+    def test_every_start_checks_again(self):  # a changed file inside need not change the time stamp
+        with patch.object(ps.subprocess, 'Popen') as popen:
+            with self.codesign(self.GOOD) as run:
+                self.assertTrue(ps.mac_signed_discord(self.app))
+                self.assertTrue(ps.mac_signed_discord(self.app))
+                self.assertEqual(sum('--verify' in call[0][0] for call in run.call_args_list), 1)
+                ps.launch_discord(self.app, 54321)
+            popen.assert_called_once()
+            with self.codesign('', 1), self.assertRaisesRegex(RuntimeError, 'imzası'):
+                ps.launch_discord(self.app, 54321)
+            popen.assert_called_once()
 
     def test_launch_refuses_another_publisher(self):
         with self.codesign(self.GOOD.replace(ps.DISCORD_TEAM_ID, 'OTHER12345')), \
@@ -577,7 +595,7 @@ class OwnershipTests(unittest.TestCase):
                         patch.object(ps, 'headless', lambda: False), \
                         patch.object(ps, 'powershell', return_value=rows), \
                         patch.object(client_identity, 'process_path', native.get), \
-                        patch.object(locator, 'signed_by_discord', return_value=True), \
+                        patch.object(locator, 'official_program', return_value=True), \
                         patch.object(ps, 'run') as run, patch.object(ps, 'discord_running', side_effect=gone), \
                         patch.object(ps.time, 'monotonic', lambda: next(clock)), patch.object(ps.time, 'sleep'):
                     self.assertTrue(ps.quit_discord(root))
@@ -589,11 +607,19 @@ class OwnershipTests(unittest.TestCase):
             rows = [{'Name': name, 'ExecutablePath': str(Path(temp) / name), 'ProcessId': pid, 'CommandLine': ''}
                     for pid, name in ((1, 'Update.exe'), (2, 'Discord.exe'))]
             other = {'status': 'Valid', 'subject': 'CN=Other, O=Other', 'product': 'Update'}
-            for facts in (Mock(return_value=other), Mock(side_effect=RuntimeError('synthetic'))):
+            for facts in (Mock(return_value=other), Mock(side_effect=RuntimeError('synthetic')),
+                          Mock(side_effect=TypeError('synthetic'))):
                 with self.subTest(facts=facts), patch.object(ps, 'WINDOWS', True), \
                         patch.object(ps, 'powershell', return_value=rows), \
+                        patch.object(locator, '_ANSWERS', {}), \
                         patch.object(locator, '_file_facts', facts), patch.object(ps, 'run') as run:
                     ps._end_discord_windows(Path(temp))
+                    # Afterwards only that updater runs: it must not look like Discord, or no restart follows.
+                    with patch.object(ps, 'powershell', return_value=rows[:1]):
+                        if facts.side_effect:
+                            self.assertRaises(RuntimeError, ps.discord_running, Path(temp))  # unknown, not "closed"
+                        else:
+                            self.assertIs(ps.discord_running(Path(temp)), False)
                 self.assertEqual(run.call_args[0][0], ['taskkill.exe', '/F', '/PID', '2'])
 
 
