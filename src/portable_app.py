@@ -1166,8 +1166,7 @@ def uninstall(from_tray=False):
                 except Exception as error:
                     log.info('uninstall: kept versions not moved to the Trash (%s)', type(error).__name__)
                     raise RuntimeError("D-Tunnel'ın sakladığı eski sürümler Çöp Sepeti'ne taşınamadı; kaldırma "
-                                       "tamamlanmadı. Yeniden deneyin ya da şu klasörü kendiniz silin:\n" +
-                                       str(backups)) from None
+                                       "tamamlanmadı. Yeniden deneyin.") from None
                 try:
                     backups.rmdir()  # only succeeds when it is empty
                 except OSError:

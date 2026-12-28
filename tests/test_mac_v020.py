@@ -212,6 +212,7 @@ class MacV020Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:
                 app.uninstall()
         self.assertIn('eski sürümler', str(caught.exception))
+        self.assertNotIn('silin', str(caught.exception))  # the folder may hold other files
         show.assert_not_called()
         self.assertTrue((app.state_root() / 'installation.json').exists())
 
