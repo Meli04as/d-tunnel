@@ -115,6 +115,18 @@ class TakeOverTests(Base):
         self.assertEqual(self.run_value(), NEW)
 
 
+class NameTakenTests(Base):
+    def test_backup_survives_while_another_program_uses_the_name(self):
+        self.set_run(NEW)
+        integration.enable_autostart(EXE)
+        self.set_run(r'"C:\Tools\other.exe"')
+        integration.disable_autostart()
+        self.assertEqual(self.run_value(), r'"C:\Tools\other.exe"')
+        self.reg.values.pop((integration.RUN_KEY, 'Discord'))
+        self.assertTrue(integration.restore_discord_autostart())
+        self.assertEqual(self.run_value(), NEW)
+
+
 class UpgradeTests(Base):
     """State left by 0.5.3: our entry is on, the old value may be in the backup file."""
 

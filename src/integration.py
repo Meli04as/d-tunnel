@@ -173,8 +173,11 @@ def restore_discord_autostart():
         return False
     if not _is_saved_discord_autostart(data.get('value')):
         return False
-    if _reg_get(RUN_KEY, DISCORD_RUN) is None:
+    current = _reg_get(RUN_KEY, DISCORD_RUN)
+    if current is None:
         _reg_set(RUN_KEY, DISCORD_RUN, data['value'])  # raises -> backup kept for next try
+    elif not _is_saved_discord_autostart(current):
+        return False  # another program uses the name: leave it alone and keep the user's value in the backup
     backup.unlink()
     return True
 
