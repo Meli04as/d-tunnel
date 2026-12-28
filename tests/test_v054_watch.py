@@ -167,7 +167,7 @@ class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
                 notes, checks = [], iter([True] + [False, False] + [repaired] * 2 + [True] * 100)
                 ui = Mock()
                 ui.set.side_effect = lambda state, text: notes.append((state, text))
-                m, _ = await self.watch(lambda n: [PLAIN], 400, ui=ui, transport=lambda: next(checks))
+                m, _ = await self.watch(lambda n: [PLAIN], 400, ui=ui, transport=lambda *_: next(checks))
                 last = notes[-1]
                 self.assertEqual(last, ('error', app.UNTUNNELED_STATUS))
                 first = notes.index(last)

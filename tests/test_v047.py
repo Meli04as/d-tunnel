@@ -6,7 +6,6 @@ from unittest.mock import Mock
 import portable_app as app
 from test_v020 import lifecycle_patches
 
-
 def helper(exits_after=None):
     child = Mock()
     calls = {'n': 0}
@@ -31,13 +30,14 @@ class SelfRepairTests(unittest.IsolatedAsyncioTestCase):
             m['quit_discord'].assert_not_called()
             m['launch_discord'].assert_called_once()
 
-    async def test_helper_that_keeps_dying_stops_with_a_clear_message(self):
+    async def test_adopted_helper_that_keeps_dying_stops_with_a_clear_message(self):
         with ExitStack() as stack:
             m = lifecycle_patches(stack, running=[False] + [True] * 60, clock=range(0, 100000, 7))
-            m['start_owned_upstream'].side_effect = lambda *_: (helper(exits_after=0), 1)
+            m['start_owned_upstream'].side_effect = lambda *_: (helper(exits_after=3), 1)
             with self.assertRaises(RuntimeError) as caught:
                 await app.supervise()
             self.assertIn('virüs', str(caught.exception))
+            self.assertEqual(m['start_owned_upstream'].await_count, 4)
             m['quit_discord'].assert_not_called()
 
     async def test_tunnel_that_stops_working_switches_method(self):
@@ -47,7 +47,7 @@ class SelfRepairTests(unittest.IsolatedAsyncioTestCase):
             first, second = helper(), helper()
             m['start_owned_upstream'].side_effect = [(first, 1), (second, 2)]
             answers = iter([True, False, False, True] + [True] * 50)
-            m['test_transport'].side_effect = lambda: next(answers)
+            m['test_transport'].side_effect = lambda *_: next(answers)
             await app.supervise()
             self.assertEqual(m['start_owned_upstream'].await_count, 2)
             m['stop_owned'].assert_any_call(first)

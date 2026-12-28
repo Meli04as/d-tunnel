@@ -24,7 +24,10 @@ def powershell(script, timeout=8):
                   "$ErrorActionPreference='Stop';" + script], timeout=timeout)
     if result.returncode:
         raise RuntimeError('Windows sorgusu tamamlanamadı.')
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    try:
+        return json.loads(result.stdout) if result.stdout.strip() else None
+    except json.JSONDecodeError:
+        raise RuntimeError('Windows sorgusu tamamlanamadı.') from None
 
 
 def discord_root():

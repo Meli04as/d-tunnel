@@ -17,13 +17,21 @@ import platform_support as ps
 import portable_app as app
 import report
 
+SLEEP = asyncio.sleep
+
 
 def lifecycle_patches(stack, running, proxied=None, clock=None, ask=False, quit_ok=True):
+    if running[0] is False:
+        running = [False] + running  # Discord is still closed on the post-proof reading
     running = itertools.chain(running, itertools.repeat(running[-1]))  # the last state stays
     child = Mock(); child.poll.return_value = None
     server = Mock(); server.sockets = [Mock()]; server.sockets[0].getsockname.return_value = ('x', 54321)
     server.wait_closed = AsyncMock()
     proxy = Mock(); proxy.close = AsyncMock(); proxy.connected = proxy.external = proxy.rejected = 0
+
+    async def yield_to_watch_task(_):
+        await SLEEP(0)
+
     mocks = {}
     for name, value in (('state_root', dict(return_value=Path('synthetic'))),
                         ('discord_root', dict(return_value=Path('synthetic/Discord'))),
@@ -42,7 +50,7 @@ def lifecycle_patches(stack, running, proxied=None, clock=None, ask=False, quit_
                         ('asyncio.start_server', dict(new_callable=AsyncMock, return_value=server)),
                         ('launch_discord', {}),
                         ('clock', dict(side_effect=clock or range(0, 10000, 1))),
-                        ('asyncio.sleep', dict(new_callable=AsyncMock)),
+                        ('asyncio.sleep', dict(new_callable=AsyncMock, side_effect=yield_to_watch_task)),
                         ('status_write', {}),
                         ('stop_owned', {})):
         mocks[name] = stack.enter_context(patch('portable_app.' + name, **value))
@@ -63,7 +71,7 @@ class ExistingDiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepted_restart_closes_then_tunnels(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[True, True] + [False] * 10, ask=True,
+            m = lifecycle_patches(stack, running=[True, True, True] + [False] * 10, ask=True,
                                   clock=range(0, 1000, 7))
             await app.supervise()
             m['quit_discord'].assert_called_once()
@@ -72,7 +80,7 @@ class ExistingDiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_autostart_switches_without_question(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
-            m = lifecycle_patches(stack, running=[True, True] + [False] * 10, ask=False,
+            m = lifecycle_patches(stack, running=[True, True, True] + [False] * 10, ask=False,
                                   clock=range(0, 1000, 7))
             await app.supervise(autostart=True)
             m['ask'].assert_not_called()
