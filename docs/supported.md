@@ -11,7 +11,7 @@ Windows machine.
 | `Discord.app` in Applications (system or user), macOS | Yes | |
 | Same in another folder, macOS | Yes | Found through macOS itself; not from a disk image or the Trash |
 | Discord PTB and Discord Canary | No, on purpose | Test editions with their own folders and start-at-login entries; D-Tunnel leaves them alone |
-| Discord on a network drive | No, on purpose | |
+| Discord on a network drive | Not tested | A network path (`\\server\share`) is refused on purpose |
 | Modified or repackaged clients | No, on purpose | Only files signed by Discord Inc. are started |
 | Discord in a browser | Partly | *Tünelli tarayıcı aç* in the tray menu; Safari is not supported |
 
@@ -21,5 +21,6 @@ A Discord that cannot be verified is never started by D-Tunnel.
 
 - **Desteklenen:** discord.com, winget ya da Microsoft Store'dan kurulan normal Discord; başka bir yerel klasörde
   olsa da bulunur.
-- **Bilerek desteklenmeyen:** Discord PTB ve Canary (deneme sürümleri), ağ sürücüsündeki Discord, değiştirilmiş
-  istemciler.
+- **Bilerek desteklenmeyen:** Discord PTB ve Canary (deneme sürümleri), ağ yolundaki (`\\sunucu\paylaşım`) Discord,
+  değiştirilmiş istemciler.
+- **Denenmedi:** harf verilmiş ağ sürücüsündeki Discord.

@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -25,10 +27,12 @@ jobs:
             Invoke-WebRequest "https://discord.com/api/downloads/distributions/app/installers/latest?channel=$($c[0])&platform=win&arch=x64" -OutFile $setup
             if ((Get-AuthenticodeSignature $setup).Status -ne 'Valid') { throw "Installer signature: $($c[1])" }
             Start-Process $setup -ArgumentList '-s'
+            $done = $false
             foreach ($i in 1..36) {
               Start-Sleep 5
-              if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $c[1] -ErrorAction SilentlyContinue) { "$($c[1]) installed in $($i * 5) s"; break }
+              if (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name $c[1] -ErrorAction SilentlyContinue) { "$($c[1]) installed in $($i * 5) s"; $done = $true; break }
             }
+            if (-not $done) { throw "Not installed after 180 s: $($c[1])" }
           }
           Start-Sleep 10
           Get-Process | Where-Object Name -match '^(discord|discordptb|update)$' | Stop-Process -Force -ErrorAction SilentlyContinue

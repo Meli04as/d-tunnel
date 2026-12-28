@@ -9,6 +9,7 @@ import ntpath
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 import platform_support as ps
@@ -22,7 +23,12 @@ UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\Discord'
 HANDLER_KEY = r'Software\Classes\discord\shell\open\command'
 
 _LOCK = threading.Lock()
-_FOUND = {'root': None}  # only a verified folder; "not found" is never kept, Discord may be installed later
+_FOUND = {'root': None}  # only a verified folder
+SEARCH_SECONDS = 15  # for all sources together; one query alone may take 8
+QUIET_SECONDS = 30  # after a search that found nothing: tray actions and the watch loop would repeat it
+_NOTHING = {'until': 0, 'stamps': None}
+_SEARCH = threading.local()  # .until: deadline of the search running in this thread
+_clock = time.monotonic
 
 
 # ---------- text helpers (no system access) ----------
@@ -30,7 +36,6 @@ _FOUND = {'root': None}  # only a verified folder; "not found" is never kept, Di
 _VARIABLE = re.compile(r'%([^%\s"\\/:=]+)%')
 # Without quotes a path with a space is ambiguous for Windows, so it does not count.
 _COMMAND = re.compile(r'\s*(?:"([^"]+)"|([^\s"]+))(?=\s|$)(.*)', re.DOTALL)
-_VERSION_FOLDER = re.compile(r'(?:app|phoenix)-', re.IGNORECASE)
 _NAME_PART = re.compile(r'\s*([A-Za-z][\w.-]*|\d+(?:\.\d+)+)\s*=\s*("(?:[^"]|"")*"|[^",+]*)\s*(?:[,+]|$)')
 
 
@@ -82,7 +87,7 @@ def _clean_root(text):
 
 def _root_of(program):
     folder = ntpath.dirname(program)
-    return ntpath.dirname(folder) if _VERSION_FOLDER.match(ntpath.basename(folder)) else folder
+    return ntpath.dirname(folder) if ps.VERSION_FOLDER.match(ntpath.basename(folder)) else folder
 
 
 # ---------- Windows: system access (replaced in tests) ----------
@@ -90,15 +95,29 @@ def _root_of(program):
 _is_file, _is_folder = os.path.isfile, os.path.isdir
 
 
+def _stamp(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _ask(script):
+    left = getattr(_SEARCH, 'until', float('inf')) - _clock()
+    if left <= 0:
+        raise TimeoutError('search deadline')
+    return ps.powershell(script, timeout=min(8, left))
+
+
 def _app_folders(root):
-    """app-* folder names, newest version first."""
-    names = [name for name in os.listdir(root) if name.lower().startswith('app-')]
+    """app-<version> folder names, newest version first."""
+    names = [name for name in os.listdir(root) if re.match(r'app-\d', name, re.IGNORECASE)]
     return sorted(names, key=lambda name: [int(part) for part in re.findall(r'\d+', name)], reverse=True)
 
 
 def _process_paths():
-    rows = ps.powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe'\" | "
-                         'Select-Object ExecutablePath,ProcessId) | ConvertTo-Json -Compress') or []
+    rows = _ask("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe'\" | "
+                'Select-Object ExecutablePath,ProcessId) | ConvertTo-Json -Compress') or []
     paths = []
     for row in [rows] if isinstance(rows, dict) else rows:
         path = row.get('ExecutablePath')
@@ -120,15 +139,15 @@ def _reg_text(hive, key, name, view=''):
 
 def _shortcut_target(folder):
     link = r"[IO.Path]::Combine([Environment]::GetFolderPath('%s'),'Discord Inc','Discord.lnk')" % folder
-    return ps.powershell('$p=' + link + ';if(Test-Path -LiteralPath $p){[string](New-Object -ComObject '
-                         'WScript.Shell).CreateShortcut($p).TargetPath | ConvertTo-Json -Compress}')
+    return _ask('$p=' + link + ';if(Test-Path -LiteralPath $p){[string](New-Object -ComObject '
+                'WScript.Shell).CreateShortcut($p).TargetPath | ConvertTo-Json -Compress}')
 
 
 def _file_facts(path):
-    return ps.powershell('$f=' + _quoted(path) + ';$s=Get-AuthenticodeSignature -LiteralPath $f;'
-                         '@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;'
-                         'product=[string][Diagnostics.FileVersionInfo]::GetVersionInfo($f).ProductName}'
-                         ' | ConvertTo-Json -Compress')
+    return _ask('$f=' + _quoted(path) + ';$s=Get-AuthenticodeSignature -LiteralPath $f;'
+                '@{status=[string]$s.Status;subject=[string]$s.SignerCertificate.Subject;'
+                'product=[string][Diagnostics.FileVersionInfo]::GetVersionInfo($f).ProductName}'
+                ' | ConvertTo-Json -Compress')
 
 
 # ---------- Windows: where to look ----------
@@ -175,31 +194,49 @@ def _official(facts):
     return facts['status'] == 'Valid' and organisation(facts['subject']) == SIGNER
 
 
-def signed_by_discord(path):
-    return _official(_file_facts(path))
+def programs(root):
+    """The starter in this folder and, when that is not the client itself, the client it starts. [] = no Discord."""
+    main, update = os.path.join(root, 'Discord.exe'), os.path.join(root, 'Update.exe')
+    if _is_file(main):
+        return [main]
+    if not _is_file(update):
+        return []
+    # Older installs: only Squirrel's Update.exe next to the version folders; it starts the newest one.
+    clients = [os.path.join(root, name, 'Discord.exe') for name in _app_folders(root)]
+    clients = [path for path in clients if _is_file(path)][:1]
+    return [update] + clients if clients else []
 
 
 def _verified(root):
-    main = ntpath.join(root, 'Discord.exe')
-    files = [main]
-    if not _is_file(main):  # older installs: only Squirrel's Update.exe next to the version folders
-        apps = [ntpath.join(root, name, 'Discord.exe') for name in _app_folders(root)]
-        files = [ntpath.join(root, 'Update.exe')] + [path for path in apps if _is_file(path)][:1]
-        if len(files) < 2 or not _is_file(files[0]):
-            return False
+    files = programs(root)
     for path in files:
         facts = _file_facts(path)
         if not _official(facts):
             return False
         # Update.exe calls itself "Update" in every edition, so only the client can tell which one this is.
-        if ntpath.basename(path) == 'Discord.exe' and facts['product'] != PRODUCT:
+        if os.path.basename(path) == 'Discord.exe' and facts['product'] != PRODUCT:
             return False
-    return True
+    return bool(files)
+
+
+def verified_starter(root):
+    """The program that starts the official Discord in this folder, or None when it does not pass the check."""
+    return Path(programs(root)[0]) if _verified(root) else None
 
 
 def _search_windows():
+    _SEARCH.until = _clock() + SEARCH_SECONDS
+    try:
+        return _ask_sources()
+    finally:
+        del _SEARCH.until
+
+
+def _ask_sources():
     seen = set()
     for kind, source in _sources():
+        if _clock() >= _SEARCH.until:
+            break
         try:
             roots = [_clean_root(item) for item in source()]
         except Exception:  # missing, damaged, denied or too slow: the next source may still know
@@ -250,16 +287,18 @@ def _mac_installed(item):
 
 
 def _search_mac():
-    try:
-        items = _launch_services()
-    except Exception:
-        return None
-    for item in items:
+    for kind, source, fits in (('usual folder', _mac_usual, lambda item: True),
+                               ('LaunchServices', _launch_services, _mac_installed)):
         try:
-            if _mac_installed(item) and ps.mac_signed_discord(item):
-                return 'LaunchServices', item
+            items = source()
         except Exception:
             continue
+        for item in items:
+            try:
+                if fits(item) and ps.mac_signed_discord(item):
+                    return kind, item
+            except Exception:
+                continue
     return None
 
 
@@ -274,7 +313,26 @@ def _usual():
 
 def _remembered():
     root = _FOUND['root']
-    return root if root is not None and _is_folder(str(root)) else None
+    if root is None:
+        return None
+    if ps.WINDOWS:  # an uninstalled Discord can leave its folder behind
+        there = any(_is_file(os.path.join(str(root), name)) for name in ('Discord.exe', 'Update.exe'))
+    else:
+        there = _is_folder(str(root))
+    return root if there else None
+
+
+def _usual_stamps():
+    """Changes as soon as something is installed in the usual place."""
+    if ps.WINDOWS:
+        root = str(_usual())
+        try:
+            found = programs(root)  # older installs: the client arrives in a version folder
+        except Exception:  # not readable: the search itself deals with that
+            found = []
+        return [(path, _stamp(path)) for path in [root, os.path.join(root, 'Discord.exe'),
+                                                  os.path.join(root, 'Update.exe')] + found]
+    return [_stamp(str(item / 'Contents/_CodeSignature/CodeResources')) for item in _mac_usual()]
 
 
 def known_root():
@@ -282,17 +340,25 @@ def known_root():
     return _remembered() or _usual()
 
 
-def find_root():
+def verified_root():
+    """The official Discord, or None."""
     if ps.headless():
-        return _usual()
-    present = None if ps.WINDOWS else _mac_present()
-    if present:
-        return present
+        return None
     with _LOCK:
         root = _remembered()
-        if root is None:
-            found = _search_windows() if ps.WINDOWS else _search_mac()
-            _FOUND['root'] = root = found[1] if found else None
-            if found:
-                log.info('Discord found through: %s', found[0])
-    return root or _usual()
+        if root is not None:
+            return root
+        stamps = _usual_stamps()  # before the search: an installation during it must count as a change
+        if _clock() < _NOTHING['until'] and stamps == _NOTHING['stamps']:
+            return None
+        found = _search_windows() if ps.WINDOWS else _search_mac()
+        _FOUND['root'] = found[1] if found else None
+        if found:
+            log.info('Discord found through: %s', found[0])
+        else:
+            _NOTHING.update(until=_clock() + QUIET_SECONDS, stamps=stamps)
+        return _FOUND['root']
+
+
+def find_root():
+    return verified_root() or _usual()

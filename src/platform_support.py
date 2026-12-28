@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 WINDOWS = sys.platform == 'win32'
@@ -17,10 +18,10 @@ def run(args, timeout=8):
                           creationflags=0x08000000 if WINDOWS else 0)
 
 
-def powershell(script):
+def powershell(script, timeout=8):
     result = run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
                   '[Console]::OutputEncoding=[Text.UTF8Encoding]::new();'
-                  "$ErrorActionPreference='Stop';" + script])
+                  "$ErrorActionPreference='Stop';" + script], timeout=timeout)
     if result.returncode:
         raise RuntimeError('Windows sorgusu tamamlanamadı.')
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -73,22 +74,25 @@ def byedpi_path():
 
 
 DISCORD_TEAM_ID = '53Q6R32WPB'
-_signed_bundles = {}
+_signed_bundles = {}  # bundle and its time stamp -> (official, when a "no" is checked again)
 
 
 def mac_signed_discord(bundle):
-    """True if bundle is official Discord (strict signature + Discord Inc. team). Cached."""
+    """True if bundle is official Discord (strict signature, Discord Inc. team, not PTB or Canary). Cached;
+    a "no" only for a short time, it may have been read while the app was still being copied."""
     try:
         key = (str(bundle), (bundle / 'Contents/_CodeSignature/CodeResources').stat().st_mtime_ns)
     except OSError:
         return False
-    if key not in _signed_bundles:
+    ok, until = _signed_bundles.get(key, (False, 0))
+    if not ok and time.monotonic() >= until:
         ok = run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(bundle)], timeout=60).returncode == 0
         if ok:
             info = run(['/usr/bin/codesign', '-dv', str(bundle)], timeout=20)
-            ok = ('TeamIdentifier=' + DISCORD_TEAM_ID) in (info.stdout + info.stderr)
-        _signed_bundles[key] = ok
-    return _signed_bundles[key]
+            lines = (info.stdout + info.stderr).splitlines()
+            ok = 'TeamIdentifier=' + DISCORD_TEAM_ID in lines and 'Identifier=com.hnc.Discord' in lines
+        _signed_bundles[key] = ok, time.monotonic() + 30
+    return ok
 
 
 def mac_discord_bases(root):
@@ -122,7 +126,11 @@ def mac_updated_bundle(item):
     return None
 
 
+VERSION_FOLDER = re.compile(r'(?:app|phoenix)-\d', re.IGNORECASE)
+
+
 def owned_discord(root, path, name='Discord.exe'):
+    """Whether this program belongs to the Discord in root. Windows: only the places Discord itself uses."""
     try:
         item = Path(path).resolve()
         bases = [root]
@@ -134,7 +142,13 @@ def owned_discord(root, path, name='Discord.exe'):
         if not any(item.is_relative_to(base.resolve()) for base in bases):
             return False
         if WINDOWS:
-            return item.name.lower() == name.lower() and name.lower() in ('discord.exe', 'update.exe')
+            *folders, program = item.relative_to(root.resolve()).parts
+            if program.lower() != name.lower():
+                return False
+            if folders:
+                return len(folders) == 1 and program.lower() == 'discord.exe' and \
+                    VERSION_FOLDER.match(folders[0]) is not None
+            return program.lower() in ('discord.exe', 'update.exe')
         # Any program inside a verified Discord bundle counts (main app, helpers and the
         # updater_bootstrap that runs while Discord updates itself).
         return True
@@ -365,17 +379,23 @@ DISCORD_ABSENT = ("Discord bu bilgisayarda bulunamadı. Discord'u discord.com ad
                   "sonra D-Tunnel'ı yeniden açın. (Discord PTB ve Canary desteklenmiyor.)")
 
 
+def discord_absent(root):
+    if not WINDOWS:
+        return not root.exists()
+    from discord_locator import programs  # imported here: the locator uses this module
+    return not programs(str(root))
+
+
 def discord_launcher(root):
     """Windows: Discord's own starter. Since Dec 2026 its shortcuts run <root>/Discord.exe (a new launcher that
     picks the classic 1.0 app or the new 2.0 'phoenix' client); older installs only have Squirrel's Update.exe."""
-    candidates = [item for item in (root / 'Discord.exe', root / 'Update.exe') if item.is_file()]
-    if not candidates:
+    if discord_absent(root):
         raise RuntimeError(DISCORD_ABSENT)
-    from discord_locator import signed_by_discord  # imported here: the locator uses this module
-    for candidate in candidates:
-        if signed_by_discord(str(candidate)):
-            return candidate
-    raise RuntimeError('Discord güncelleyicisinin resmî imzası doğrulanamadı.')
+    from discord_locator import verified_starter
+    starter = verified_starter(str(root))  # the same check as in the search: signer and edition
+    if starter is None:
+        raise RuntimeError('Discord güncelleyicisinin resmî imzası doğrulanamadı.')
+    return starter
 
 
 def launch_discord(root, port, distribution=None):
@@ -387,8 +407,8 @@ def launch_discord(root, port, distribution=None):
             args.append('--distribution=phoenix')
         args += ['--processStart', 'Discord.exe', '--process-start-args', proxy_argument(port)]
     else:
-        if run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(root)]).returncode:
-            if not root.exists():
+        if not mac_signed_discord(root):
+            if discord_absent(root):
                 raise RuntimeError(DISCORD_ABSENT)
             raise RuntimeError('Discord uygulama imzası doğrulanamadı.')
         # 0.3.1: never exec the launcher as our own child. A child inherits the tunnel app as its "responsible"
@@ -483,25 +503,38 @@ def discord_proxied(root, port):
     return clients[0] == 'tunnel'
 
 
+def _end_discord_windows(root):
+    """End every process of this Discord by its own number, main ones first. Never the whole process tree (/T):
+    a browser that Discord opened from a link belongs to that tree too."""
+    rows = powershell("@(Get-CimInstance Win32_Process -Filter \"Name='Discord.exe' OR Name='Update.exe'\" | "
+                      'Select-Object Name,ExecutablePath,ProcessId,CommandLine) | ConvertTo-Json -Compress') or []
+    rows = [row for row in ([rows] if isinstance(rows, dict) else rows)
+            if row.get('ExecutablePath') and owned_discord(root, row['ExecutablePath'], row['Name'])]
+    rows.sort(key=lambda row: '--type=' in (row.get('CommandLine') or ''))
+    if rows:
+        run(['taskkill.exe', '/F'] + [part for row in rows for part in ('/PID', str(row['ProcessId']))], timeout=10)
+
+
 def quit_discord(root, timeout=20):
-    """Close only verified official Discord. Mac: normal Quit; Windows: end its process tree."""
-    import time
+    """Close only verified official Discord. Mac: normal Quit; Windows: end its own processes."""
     if headless():
         raise RuntimeError('Test modunda gerçek Discord kapatılmaz.')
     if WINDOWS:
-        for pid, _ in discord_main_processes(root):
-            run(['taskkill.exe', '/PID', str(pid), '/T', '/F'], timeout=10)
+        _end_discord_windows(root)
     else:
         run(['/usr/bin/osascript', '-e', 'tell application id "com.hnc.Discord" to quit'], timeout=15)
     end = time.monotonic() + timeout
-    swept = WINDOWS
+    swept = False
     while time.monotonic() < end:
         if not discord_running(root):
             return True
         if not swept and time.monotonic() > end - timeout / 2:
+            swept = True
+            if WINDOWS:  # one that was just being started when the list was read
+                _end_discord_windows(root)
+                continue
             # A Discord started without the tunnel can leave its own updater (separate process and window,
             # not covered by "Quit") hanging on an unreachable update server; end that one as well.
-            swept = True
             for pid in mac_updater_pids(root):
                 run(['/bin/kill', '-TERM', str(pid)], timeout=5)
         time.sleep(.5)

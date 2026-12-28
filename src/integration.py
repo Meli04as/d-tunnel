@@ -3,14 +3,17 @@
 Only per-user locations are touched (HKCU / ~/Library/LaunchAgents). Discord's own
 autostart value is backed up before removal and restored on uninstall.
 """
+import functools
 import json
 import ntpath
+import os
 import plistlib
 import re
 import sys
+import threading
 from pathlib import Path
 
-from discord_locator import expand_variables, has_variable, split_command
+from discord_locator import expand_variables, has_variable, split_command, verified_root
 from platform_support import WINDOWS, discord_root, state_root
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -129,6 +132,17 @@ def _is_saved_discord_autostart(value):
 
 # ---------- autostart ----------
 
+_LOCK = threading.RLock()  # the tray menu and the tunnel's watch loop change the same entry and backup file
+
+
+def _exclusive(function):
+    @functools.wraps(function)
+    def locked(*args):
+        with _LOCK:
+            return function(*args)
+    return locked
+
+
 def autostart_enabled():
     if WINDOWS:
         return _reg_get(RUN_KEY, OUR_RUN) is not None or _is_our_run(_reg_get(RUN_KEY, OLD_RUN))
@@ -142,6 +156,7 @@ def _remove_old_agent():
         path.unlink()
 
 
+@_exclusive
 def enable_autostart(executable):
     """Start our app at login and take over Discord's own autostart (backed up)."""
     if WINDOWS:
@@ -158,6 +173,7 @@ def enable_autostart(executable):
     _remove_old_agent()
 
 
+@_exclusive
 def disable_autostart():
     if WINDOWS:
         _reg_delete(RUN_KEY, OUR_RUN)
@@ -174,21 +190,31 @@ def disable_autostart():
             path.unlink()
 
 
+@_exclusive
 def suppress_discord_autostart():
     """Windows: Discord re-adds its Run value on each start; remove it again while ours is on."""
     if not WINDOWS or not autostart_enabled():
         return False
     value, kind = _reg_read(RUN_KEY, DISCORD_RUN)
-    if kind not in (REG_SZ, REG_EXPAND_SZ) or not _is_discord_autostart(value):
+    # Only for a verified Discord: discord_root() alone may be just the usual folder.
+    if kind not in (REG_SZ, REG_EXPAND_SZ) or verified_root() is None or not _is_discord_autostart(value):
         return False
     backup = _backup_file()
     backup.parent.mkdir(parents=True, exist_ok=True)
     # Always the latest Discord value, so a restore matches Discord's current setting.
     # The text is saved as written, never expanded, together with its registry type.
-    backup.write_text(json.dumps({'name': DISCORD_RUN, 'value': value, 'kind': kind}), encoding='utf-8')
+    temp = backup.with_name(backup.name + '.tmp')
+    try:
+        temp.write_text(json.dumps({'name': DISCORD_RUN, 'value': value, 'kind': kind}), encoding='utf-8')
+        os.replace(temp, backup)
+    finally:
+        temp.unlink(missing_ok=True)
+    if _reg_read(RUN_KEY, DISCORD_RUN) != (value, kind):
+        return False  # changed meanwhile: what is there now was not saved
     return _reg_delete(RUN_KEY, DISCORD_RUN)
 
 
+@_exclusive
 def restore_discord_autostart():
     if not WINDOWS:
         return False
@@ -200,6 +226,7 @@ def restore_discord_autostart():
     except (ValueError, OSError):
         return False
     value = data.get('value') if isinstance(data, dict) else None
+    # No verified Discord needed here: a backup from 0.5.3 gives back what 0.5.3 itself took from this name.
     if not _is_saved_discord_autostart(value):
         return False
     kind = data.get('kind')

@@ -30,6 +30,8 @@ class PortableTests(unittest.TestCase):
      with app.SingleInstance(path):pass
    with app.SingleInstance(path):pass
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+ def setUp(self):
+  present=patch('portable_app.discord_absent',return_value=False);present.start();self.addCleanup(present.stop)
  async def test_existing_discord_is_never_killed_or_relaunched(self):
   with patch('portable_app.state_root',return_value=Path('synthetic')),patch('portable_app.byedpi_path',return_value=Path('synthetic/ciadpi')),patch('portable_app.SingleInstance'),patch('portable_app.discord_running',return_value=True),patch('portable_app.start_owned_upstream',new_callable=AsyncMock) as start:
    with self.assertRaises(RuntimeError):await app.supervise()

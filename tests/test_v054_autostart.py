@@ -4,6 +4,7 @@ the real registry, Discord and the real state folder are never read. All paths a
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -32,7 +33,7 @@ class Base(unittest.TestCase):
             return self.reg.values.pop((key, name), None) is not None
         for name, target in (('WINDOWS', True), ('_reg_read', self.reg.read), ('_reg_set', self.reg.set),
                              ('_reg_delete', delete), ('state_root', lambda: self.folder),
-                             ('discord_root', lambda: ROOT)):
+                             ('discord_root', lambda: ROOT), ('verified_root', lambda: Path(ROOT))):
             p = patch.object(integration, name, target)
             p.start()
             self.addCleanup(p.stop)
@@ -173,6 +174,65 @@ class RegistryTypeTests(Base):
                 integration.disable_autostart()
                 self.assertEqual(self.run_entry(), (value, kind))
                 self.assertTrue((self.folder / BACKUP).exists())
+
+
+class SafeTakeOverTests(Base):
+    def test_unverified_discord_is_not_taken_over(self):
+        self.set_run(NEW)
+        with patch.object(integration, 'verified_root', lambda: None):
+            integration.enable_autostart(EXE)
+            self.assertFalse(integration.suppress_discord_autostart())
+        self.assertEqual(self.run_value(), NEW)
+        self.assertFalse((self.folder / BACKUP).exists())
+
+    def test_old_backup_needs_no_verified_discord(self):
+        (self.folder / BACKUP).write_text(json.dumps({'name': 'Discord', 'value': OLD}), encoding='utf-8')
+        with patch.object(integration, 'verified_root', lambda: None):
+            integration.disable_autostart()
+        self.assertEqual(self.run_value(), OLD)
+
+    def test_switching_off_during_a_take_over_loses_nothing(self):
+        integration.enable_autostart(EXE)
+        self.set_run(NEW)
+        replace, waiting = os.replace, []
+
+        def switch_off_now(*names):
+            replace(*names)  # the backup is there, the entry not removed yet
+            thread = threading.Thread(target=integration.disable_autostart)
+            thread.start()
+            thread.join(.3)
+            waiting.append((thread, thread.is_alive()))
+        with patch.object(integration.os, 'replace', switch_off_now):
+            self.assertTrue(integration.suppress_discord_autostart())
+        waiting[0][0].join(5)
+        self.assertTrue(waiting[0][1])  # had to wait for the take-over
+        self.assertEqual(self.run_value(), NEW)
+        self.assertIsNone(self.run_value('DTunnel'))
+
+    def test_entry_changed_after_the_backup_is_not_removed(self):
+        integration.enable_autostart(EXE)
+        for value, kind in ((r'"C:\Tools\other.exe"', integration.REG_SZ), (NEW, integration.REG_EXPAND_SZ)):
+            with self.subTest(value=value):
+                self.set_run(NEW)
+                replace = os.replace
+
+                def change(*names):
+                    replace(*names)
+                    self.set_run(value, kind=kind)
+                with patch.object(integration.os, 'replace', change):
+                    self.assertFalse(integration.suppress_discord_autostart())
+                self.assertEqual(self.run_entry(), (value, kind))
+
+    def test_failed_backup_keeps_the_old_one_and_the_entry(self):
+        self.set_run(OLD)
+        integration.enable_autostart(EXE)
+        before = (self.folder / BACKUP).read_bytes()
+        self.set_run(NEW)
+        with patch.object(integration.os, 'replace', side_effect=OSError('synthetic')), self.assertRaises(OSError):
+            integration.suppress_discord_autostart()
+        self.assertEqual(self.run_value(), NEW)
+        self.assertEqual([item.name for item in self.folder.iterdir()], [BACKUP])
+        self.assertEqual((self.folder / BACKUP).read_bytes(), before)
 
 
 class NameTakenTests(Base):

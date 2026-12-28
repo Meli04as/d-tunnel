@@ -31,6 +31,7 @@ def lifecycle_patches(stack, running, proxied=None, clock=None, ask=False, quit_
                         ('discord_proxied', dict(side_effect=proxied or [True] * 50)),
                         ('ask', dict(return_value=ask)),
                         ('quit_discord', dict(return_value=quit_ok)),
+                        ('discord_absent', dict(return_value=False)),
                         ('running_distribution', dict(return_value=None)),  # no real process query
                         ('suppress_discord_autostart', dict(return_value=False)),
                         ('test_transport', dict(new_callable=AsyncMock, return_value=True)),
@@ -205,6 +206,7 @@ class MacLaunchThroughLaunchServicesTests(unittest.TestCase):
             returncode = 0
         root = Path('/synthetic/Discord.app')
         with patch.object(ps, 'WINDOWS', False), patch('platform_support.run', return_value=Ok()), \
+                patch('platform_support.mac_signed_discord', return_value=True), \
                 patch('platform_support.subprocess.Popen') as popen:
             ps.launch_discord(root, 54321)
         argv = popen.call_args[0][0]
@@ -419,6 +421,7 @@ class DockHideTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding='utf-8'), ps.DOCK_HIDE_JS)
             self.assertIn('app.dock.hide()', ps.DOCK_HIDE_JS)
             with patch.object(ps, 'WINDOWS', False), patch('platform_support.run', return_value=Mock(returncode=0)), \
+                    patch('platform_support.mac_signed_discord', return_value=True), \
                     patch('platform_support.subprocess.Popen') as popen:
                 ps.launch_discord(Path(temp) / 'Discord.app', 5000)
                 args = popen.call_args[0][0]
@@ -503,6 +506,7 @@ class AutostartTests(unittest.TestCase):
         p = patch('integration.state_root', return_value=Path(self.temp.name)); p.start(); self.addCleanup(p.stop)
         p = patch('integration.discord_root', return_value='C:\\Users\\synthetic\\AppData\\Local\\Discord')
         p.start(); self.addCleanup(p.stop)
+        p = patch('integration.verified_root', return_value=Path('synthetic')); p.start(); self.addCleanup(p.stop)
 
     def test_enable_takes_over_and_disable_restores(self):
         integration.enable_autostart(Path('C:/synthetic/DTunnel.exe'))

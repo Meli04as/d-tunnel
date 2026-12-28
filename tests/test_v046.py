@@ -45,6 +45,7 @@ class WindowsLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             for name in files:
+                (root / name).parent.mkdir(exist_ok=True)
                 (root / name).write_bytes(b'synthetic')
             signed = {'status': 'Valid', 'subject': 'CN=Discord Inc., O=Discord Inc., C=US', 'product': 'Discord'}
             with patch.object(ps, 'WINDOWS', True), patch('platform_support.powershell', return_value=signed), \
@@ -62,7 +63,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertIn('54321', env['HTTPS_PROXY'])  # Discord's updater reads this, not --proxy-server
 
     def test_old_install_falls_back_to_update_exe(self):
-        argv, _ = self.launch(['Update.exe'])
+        argv, _ = self.launch(['Update.exe', 'app-1.0.9/Discord.exe'])
         self.assertEqual(argv[0], 'Update.exe')
 
     def test_new_client_is_kept_only_when_it_was_running(self):
@@ -70,7 +71,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertEqual(argv[1], '--distribution=phoenix')
         argv, _ = self.launch(['Discord.exe'])
         self.assertNotIn('--distribution=phoenix', argv)
-        argv, _ = self.launch(['Update.exe'], 'phoenix')
+        argv, _ = self.launch(['Update.exe', 'app-1.0.9/Discord.exe'], 'phoenix')
         self.assertNotIn('--distribution=phoenix', argv)
 
     def test_unsigned_launcher_is_refused(self):

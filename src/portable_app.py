@@ -28,7 +28,8 @@ from client_identity import valid_https_destination, verified_discord_connection
 from endpoint_policy import allowed_target
 from tls_trust import bundled_cafile, trusted_context
 from platform_support import (LOOPBACK, WINDOWS, ask, bundled_byedpi, byedpi_path, child_environment,
-                              desktop_dir, discord_proxied, discord_root, discord_running, launch_discord,
+                              desktop_dir, DISCORD_ABSENT, discord_absent, discord_proxied, discord_root, discord_running,
+                              launch_discord,
                               listener_owned, installed_browsers, running_distribution, show_discord, hide_discord, LAUNCH, discord_data_readable, open_full_disk_access_settings, apply_dock_patch, restore_dock_patch, set_dock_state, clipboard_text, close_general_browsers, open_tunnel_browser, open_url, powershell, quit_discord, reveal, show, state_root, OLD_STATE_NAME, SEEN)
 from integration import (promote_tray_icon, autostart_enabled, disable_autostart, enable_autostart, register_uninstall,
                          suppress_discord_autostart, unregister_uninstall)
@@ -352,6 +353,8 @@ async def supervise(autostart=False, ui=None, stop=None):
             if not await asyncio.to_thread(quit_discord, root):
                 raise RuntimeError("Discord kapanmadı. Discord'u tepsiden kapatıp D-Tunnel'ı yeniden açın.")
         else:
+            if await asyncio.to_thread(discord_absent, root):  # before the network test, whose failure would hide it
+                raise RuntimeError(DISCORD_ABSENT)
             distribution = None
         if not WINDOWS:
             await asyncio.to_thread(_quiet, stop_orphan_helpers, bundled_byedpi())
@@ -452,7 +455,7 @@ async def supervise(autostart=False, ui=None, stop=None):
                     continue
                 if alive:
                     if not seen:
-                        _quiet(suppress_discord_autostart)
+                        await asyncio.to_thread(_quiet, suppress_discord_autostart)
                     seen, absent = True, None
                     if now - checked >= 6:
                         checked = now
@@ -514,7 +517,6 @@ async def supervise(autostart=False, ui=None, stop=None):
                     last = now
                 await asyncio.sleep(2)
         finally:
-            _quiet(suppress_discord_autostart)
             try:
                 try:
                     if server:
@@ -536,6 +538,11 @@ async def supervise(autostart=False, ui=None, stop=None):
                         stop_owned(upstream)
                 finally:
                     status_write(folder, 'closed')
+                    # Last and bounded: it may have to look for Discord, and the helper must not wait for that.
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(_quiet, suppress_discord_autostart), 3)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        pass
 
 
 def _quiet(action, *args):

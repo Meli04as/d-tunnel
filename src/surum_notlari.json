@@ -8,6 +8,7 @@
    "Discord tünelle çalışırken boş yere \"Discord tünelsiz açıldı\" sorusu gelmiyor; gerçekten tünelsizse oturumda bir kez soruluyor.",
    "Bilgisayar uykudan uyanınca tünel, tek bir başarısız okuma yüzünden kapanmıyor.",
    "Windows: yeni kurulan Discord'un kendi otomatik açılması da artık tanınıyor; D-Tunnel ile ikisi birden açılmıyor. Kapatınca ya da kaldırınca eski hâline dönüyor.",
+   "Windows: Discord yeniden başlatılırken, bir bağlantıdan açılan tarayıcı gibi başka programlar artık kapanmıyor.",
    "Discord başka bir klasöre kuruluysa da bulunuyor; hiç yoksa uygulama bunu açıkça söylüyor.",
    "Mac: eski sürümlerden geride kalan yardımcılar ilk açılışta kapatılıyor; başka programlara dokunulmaz.",
    "Mac: kaldırınca D-Tunnel'ın sakladığı eski sürümler de Çöp Sepeti'ne gidiyor.",

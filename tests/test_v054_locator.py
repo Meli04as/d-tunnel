@@ -6,12 +6,15 @@ import tempfile
 import threading
 import types
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import client_identity
 import discord_locator as locator
 import platform_support as ps
+import portable_app as app
+from test_v020 import lifecycle_patches
 
 LOCAL = r'C:\Users\Ad Soyad\AppData\Local'
 USUAL = LOCAL + r'\Discord'
@@ -26,12 +29,15 @@ class WindowsBase(unittest.TestCase):
 
     def setUp(self):
         self.files, self.registry, self.processes, self.links = {}, {}, [], {}
-        self.checked = []
+        self.checked, self.now = [], 1000
+        same = lambda path: path.replace('/', '\\')  # os.path.join on a Mac
         for target, name, value in (
                 (ps, 'WINDOWS', True), (ps, 'headless', lambda: False),
                 (ps, 'powershell', Mock(side_effect=AssertionError('real query'))),
-                (locator, '_FOUND', {'root': None}),
-                (locator, '_is_file', lambda path: path in self.files),
+                (locator, '_FOUND', {'root': None}), (locator, '_NOTHING', {'until': 0, 'stamps': None}),
+                (locator, '_clock', lambda: self.now),
+                (locator, '_stamp', lambda path: repr(self.files.get(same(path)))),
+                (locator, '_is_file', lambda path: same(path) in self.files),
                 (locator, '_is_folder', lambda path: any(item.startswith(path + '\\') for item in self.files)),
                 (locator, '_app_folders', self.app_folders),
                 (locator, '_process_paths', lambda: self.processes),
@@ -52,10 +58,12 @@ class WindowsBase(unittest.TestCase):
         return value
 
     def app_folders(self, root):
+        root = root.replace('/', '\\')
         names = {item[len(root) + 1:].split('\\')[0] for item in self.files if item.startswith(root + '\\app-')}
         return sorted(names, reverse=True)
 
     def facts(self, path):
+        path = path.replace('/', '\\')
         self.checked.append(path)
         facts = self.files[path]
         if isinstance(facts, Exception):
@@ -77,6 +85,7 @@ class WindowsBase(unittest.TestCase):
         self.assertEqual([record.getMessage() for record in logs.records], ['Discord found through: ' + kind])
 
     def assertNothing(self):
+        locator._NOTHING['until'] = 0
         self.assertEqual(ps.discord_root(), Path(LOCAL) / 'Discord')
         self.assertIsNone(locator._FOUND['root'])
 
@@ -114,6 +123,15 @@ class SourceTests(WindowsBase):
                     self.registry = {}
                     self.handler(value, hive)
                     self.assertFound(CUSTOM, 'discord:// handler')
+
+    def test_only_version_folders_are_stripped(self):
+        for folder in ('app-discord', 'phoenix-', 'application-1'):
+            with self.subTest(folder=folder):
+                locator._FOUND['root'] = None
+                root = 'D:\\' + folder
+                self.add(root)
+                self.processes = [root + r'\Discord.exe']
+                self.assertFound(root, 'running process')
 
     def test_start_menu_shortcut(self):
         self.add(CUSTOM)
@@ -184,6 +202,7 @@ class VerificationTests(WindowsBase):
         self.add(CUSTOM, 'Update.exe', product='Update')
         self.assertNothing()
         self.add(CUSTOM, r'app-1.0.9\Discord.exe')
+        locator._NOTHING['until'] = 0
         self.assertFound(CUSTOM, 'uninstall entry')
         self.assertEqual(self.checked, [CUSTOM + r'\Update.exe', CUSTOM + r'\app-1.0.9\Discord.exe'])
         for name, facts in (('Update.exe', dict(subject='O=Other Ltd', product='Update')),
@@ -257,11 +276,57 @@ class CacheTests(WindowsBase):
         self.add(USUAL)
         self.assertFound(USUAL, 'usual folder')
 
-    def test_not_found_is_not_kept(self):
+    def test_not_found_is_kept_only_for_a_moment(self):
         self.assertNothing()
         self.add(CUSTOM)
         self.processes = [CUSTOM + r'\Discord.exe']
+        self.now += 29
+        self.assertEqual(ps.discord_root(), Path(LOCAL) / 'Discord')
+        self.assertEqual(self.checked, [])
+        self.now += 2
         self.assertFound(CUSTOM, 'running process')
+
+    def test_a_fresh_installation_in_the_usual_folder_is_seen_at_once(self):
+        self.assertNothing()
+        self.add(USUAL)
+        self.assertFound(USUAL, 'usual folder')
+        locator._FOUND['root'], self.files = None, {}  # the same for the older layout
+        self.add(USUAL, 'Update.exe', product='Update')
+        self.assertNothing()
+        self.add(USUAL, r'app-1.0.9\Discord.exe')
+        self.assertFound(USUAL, 'usual folder')
+
+    def test_left_over_folder_is_not_a_discord(self):
+        self.add(CUSTOM)
+        self.processes = [CUSTOM + r'\Discord.exe']
+        self.assertFound(CUSTOM, 'running process')
+        self.files = {}
+        self.add(CUSTOM, r'app-1.0.9\Discord.exe')
+        self.assertNothing()
+
+    def test_deadline_for_the_whole_search(self):
+        self.add(USUAL)
+        asked = []
+
+        def slow(*args):
+            asked.append(args)
+            self.now += 6
+            raise TimeoutError('synthetic')
+        with patch.multiple(locator, _process_paths=slow, _reg_text=slow, _shortcut_target=slow):
+            self.assertNothing()
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(self.checked, [])
+
+    def test_a_query_gets_only_the_time_that_is_left(self):
+        with patch.object(ps, 'powershell') as query:
+            locator._ask('x')
+            self.assertEqual(query.call_args[1], {'timeout': 8})
+            with patch.object(locator._SEARCH, 'until', self.now + 3, create=True):
+                locator._ask('x')
+                self.assertEqual(query.call_args[1], {'timeout': 3})
+                self.now += 3
+                with self.assertRaises(TimeoutError):
+                    locator._ask('x')
 
     def test_threads_share_one_search(self):
         self.add(USUAL)
@@ -296,7 +361,7 @@ class CacheTests(WindowsBase):
     def test_headless_asks_nothing(self):
         touched = Mock(side_effect=AssertionError('asked'))
         names = ('_process_paths', '_reg_text', '_shortcut_target', '_file_facts', '_is_file', '_is_folder',
-                 '_app_folders', '_launch_services', '_mac_usual')
+                 '_app_folders', '_launch_services', '_mac_usual', '_stamp')
         with patch.multiple(locator, **{name: touched for name in names}), \
                 patch.object(ps, 'headless', lambda: True):
             self.assertEqual(ps.discord_root(), Path(LOCAL) / 'Discord')
@@ -335,7 +400,8 @@ class QueryTests(unittest.TestCase):
             self.assertEqual(locator._reg_text(HKLM, 'key', 'name'), '')
 
     def test_newest_version_folder_first(self):
-        with patch.object(locator.os, 'listdir', return_value=['app-1.0.9', 'packages', 'app-1.0.10', 'app-1.0.2']):
+        with patch.object(locator.os, 'listdir',
+                          return_value=['app-1.0.9', 'packages', 'app-1.0.10', 'app-x', 'app-1.0.2']):
             self.assertEqual(locator._app_folders('x'), ['app-1.0.10', 'app-1.0.9', 'app-1.0.2'])
 
 
@@ -357,6 +423,7 @@ class MacTests(unittest.TestCase):
         self.signed = Mock(return_value=True)
         for target, name, value in ((ps, 'WINDOWS', False), (ps, 'headless', lambda: False),
                                     (ps, 'mac_signed_discord', self.signed), (locator, '_FOUND', {'root': None}),
+                                    (locator, '_NOTHING', {'until': 0, 'stamps': None}),
                                     (locator, '_mac_usual', lambda: self.usual),
                                     (locator, '_launch_services', self.services),
                                     (locator.Path, 'home', lambda: self.home)):
@@ -370,22 +437,37 @@ class MacTests(unittest.TestCase):
 
     def test_usual_places_first(self):
         self.add(self.usual[1])
+        self.signed.side_effect = Path.is_dir
         self.assertEqual(ps.discord_root(), self.usual[1])
         self.add(self.usual[0])
+        locator._FOUND['root'] = None
         self.assertEqual(ps.discord_root(), self.usual[0])
         self.services.assert_not_called()
 
+    def test_foreign_app_in_the_usual_place_does_not_hide_the_official_one(self):
+        self.add(self.usual[0])
+        official = self.add(self.home / 'a/Discord.app')
+        self.signed.side_effect = lambda item: item == official
+        self.assertEqual(ps.discord_root(), self.usual[0])  # nothing verified: the usual place, as before
+        self.assertIsNone(locator.verified_root())
+        locator._NOTHING['until'] = 0
+        self.services.return_value = [official]
+        self.assertEqual(ps.discord_root(), official)
+        self.assertEqual(locator.known_root(), official)
+
     def test_launchservices_answer_is_checked_and_kept(self):
+        self.signed.side_effect = lambda item: item == second
         first, second = self.add(self.home / 'a/Discord.app'), self.add(self.home / 'b/Discord.app')
         self.services.return_value = [first, second]
-        self.signed.side_effect = lambda item: item == second
         for _ in range(2):
             self.assertEqual(ps.discord_root(), second)
         self.services.assert_called_once()
 
     def test_nothing_found(self):
+        self.signed.return_value = False
         fallback = Path('/Applications/Discord.app')
         self.assertEqual(ps.discord_root(), fallback)
+        locator._NOTHING['until'] = 0
         self.services.side_effect = RuntimeError('synthetic')
         self.assertEqual(ps.discord_root(), fallback)
         self.assertIsNone(locator._FOUND['root'])
@@ -396,9 +478,123 @@ class MacTests(unittest.TestCase):
                      Path('/Volumes/Disk/.Trashes/501/Discord.app'), self.home / '.Trashes/501/Discord.app',
                      Path('/private/var/folders/x/T/AppTranslocation/1/d/Discord.app')):
             with self.subTest(item=item):
+                locator._NOTHING['until'] = 0
+                self.signed.side_effect = lambda bundle: bundle not in self.usual
                 self.services.return_value = [item]
                 self.assertEqual(ps.discord_root(), Path('/Applications/Discord.app'))
-        self.signed.assert_not_called()
+
+
+class MacSignatureTests(unittest.TestCase):
+    GOOD = 'Executable=x\nIdentifier=com.hnc.Discord\nTeamIdentifier=%s\n' % ps.DISCORD_TEAM_ID
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.app = Path(temp.name) / 'Discord.app'
+        (self.app / 'Contents/_CodeSignature').mkdir(parents=True)
+        (self.app / 'Contents/_CodeSignature/CodeResources').write_text('x')
+        for p in (patch.object(ps, 'WINDOWS', False), patch.object(ps, '_signed_bundles', {})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def codesign(self, text, code=0):
+        return patch.object(ps, 'run', return_value=Mock(returncode=code, stdout='', stderr=text))
+
+    def test_publisher_and_identifier_are_both_needed(self):
+        for text, code, expected in (
+                (self.GOOD, 0, True), (self.GOOD, 1, False), ('', 0, False),
+                (self.GOOD.replace('com.hnc.Discord', 'com.hnc.DiscordPTB'), 0, False),
+                (self.GOOD.replace('com.hnc.Discord', 'com.hnc.DiscordCanary'), 0, False),
+                (self.GOOD.replace(ps.DISCORD_TEAM_ID, 'OTHER12345'), 0, False),
+                (self.GOOD.replace('\nIdentifier=', '\nOther=Identifier='), 0, False)):
+            with self.subTest(text=text, code=code), self.codesign(text, code):
+                ps._signed_bundles.clear()
+                self.assertIs(ps.mac_signed_discord(self.app), expected)
+
+    def test_search_and_launch_share_one_check(self):
+        with self.codesign(self.GOOD) as run, patch.object(ps.subprocess, 'Popen') as popen:
+            self.assertTrue(ps.mac_signed_discord(self.app))
+            ps.launch_discord(self.app, 54321)
+        popen.assert_called_once()
+        self.assertEqual(sum('--verify' in call[0][0] for call in run.call_args_list), 1)
+
+    def test_launch_refuses_another_publisher(self):
+        with self.codesign(self.GOOD.replace(ps.DISCORD_TEAM_ID, 'OTHER12345')), \
+                patch.object(ps.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(RuntimeError, 'imzası'):
+                ps.launch_discord(self.app, 54321)
+        popen.assert_not_called()
+
+    def test_a_no_is_checked_again_later(self):
+        now = [1000]
+        with patch.object(ps.time, 'monotonic', lambda: now[0]):
+            with self.codesign('', 1) as run:
+                self.assertFalse(ps.mac_signed_discord(self.app))
+                self.assertFalse(ps.mac_signed_discord(self.app))
+                run.assert_called_once()
+            now[0] += 31
+            with self.codesign(self.GOOD):
+                self.assertTrue(ps.mac_signed_discord(self.app))
+
+
+class OwnershipTests(unittest.TestCase):
+    """Windows: which programs in Discord's folder are Discord itself."""
+
+    def test_only_discords_own_places(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(ps, 'WINDOWS', True):
+            root = Path(temp) / 'Discord'
+            for path, expected in (('Discord.exe', True), ('Update.exe', True), ('app-1.0.9/Discord.exe', True),
+                                   ('phoenix-2.0.1/Discord.exe', True), ('APP-1.0.9/DISCORD.EXE', True),
+                                   ('app-1.0.9/Update.exe', False), ('app-1.0.9/x/Discord.exe', False),
+                                   ('x/Discord.exe', False), ('app-discord/Discord.exe', False),
+                                   ('x/app-1.0.9/Discord.exe', False), ('Other.exe', False),
+                                   ('../Discord.exe', False), ('app-1.0.9', False), ('', False)):
+                with self.subTest(path=path):
+                    self.assertIs(ps.owned_discord(root, root / path, Path(path).name), expected
+                                  if Path(path).name.lower().endswith('.exe') else False)
+            self.assertFalse(ps.owned_discord(root, root / 'Discord.exe', 'Update.exe'))
+
+    def test_quitting_ends_only_discords_own_processes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'Discord'
+
+            def row(pid, path, line=''):
+                return {'Name': Path(path).name, 'ExecutablePath': str(root / path), 'ProcessId': pid,
+                        'CommandLine': line}
+            rows = [row(1, 'app-1.0.9/Discord.exe', '--type=renderer'), row(2, 'app-1.0.9/Discord.exe'),
+                    row(3, 'Update.exe', None), row(4, 'x/Discord.exe'), row(5, '../Other/Discord.exe'),
+                    dict(row(6, 'Discord.exe'), ExecutablePath=None)]
+            for gone, calls in (([False], 1), ([True] * 3 + [False], 2)):  # still there: a second round
+                clock = iter(range(0, 1000, 3))
+                with self.subTest(gone=gone), patch.object(ps, 'WINDOWS', True), \
+                        patch.object(ps, 'headless', lambda: False), \
+                        patch.object(ps, 'powershell', return_value=rows), \
+                        patch.object(ps, 'run') as run, patch.object(ps, 'discord_running', side_effect=gone), \
+                        patch.object(ps.time, 'monotonic', lambda: next(clock)), patch.object(ps.time, 'sleep'):
+                    self.assertTrue(ps.quit_discord(root))
+                self.assertEqual([call[0][0] for call in run.call_args_list],
+                                 [['taskkill.exe', '/F', '/PID', '2', '/PID', '3', '/PID', '1']] * calls)
+
+
+class SuperviseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_absent_discord_is_reported_before_the_network_test(self):
+        with ExitStack() as stack:
+            m = lifecycle_patches(stack, running=[False])
+            m['discord_absent'].return_value = True
+            m['test_transport'].return_value = False
+            with self.assertRaisesRegex(RuntimeError, 'bulunamadı.*PTB ve Canary'):
+                await app.supervise()
+            m['start_owned_upstream'].assert_not_awaited()
+
+    async def test_autostart_check_never_blocks_the_bridge(self):
+        with ExitStack() as stack:
+            m = lifecycle_patches(stack, running=[False, True] + [False] * 10, clock=range(0, 1000, 7))
+            threads = []
+            m['suppress_discord_autostart'].side_effect = lambda: threads.append(threading.get_ident())
+            m['suppress_discord_autostart'].__name__ = 'suppress'
+            await app.supervise()
+        self.assertEqual(len(threads), 2)  # when Discord was seen, and at the end
+        self.assertNotIn(threading.get_ident(), threads)
 
 
 class AbsentMessageTests(unittest.TestCase):
@@ -408,9 +604,26 @@ class AbsentMessageTests(unittest.TestCase):
             for root in (Path(temp), Path(temp) / 'absent'):
                 with self.assertRaisesRegex(RuntimeError, 'bulunamadı.*PTB ve Canary'):
                     ps.launch_discord(root, 54321)
-            (Path(temp) / 'Update.exe').write_bytes(b'synthetic')
+            (Path(temp) / 'Update.exe').write_bytes(b'synthetic')  # stays behind when Discord is removed
+            with self.assertRaisesRegex(RuntimeError, 'bulunamadı.*PTB ve Canary'):
+                ps.launch_discord(Path(temp), 54321)
+            (Path(temp) / 'app-1.0.9').mkdir()
+            (Path(temp) / 'app-1.0.9/Discord.exe').write_bytes(b'synthetic')
             with self.assertRaisesRegex(RuntimeError, 'imzası'):
                 ps.launch_discord(Path(temp), 54321)
+
+    def test_windows_starts_only_the_supported_edition(self):
+        ptb = {'status': 'Valid', 'subject': SUBJECT, 'product': 'Discord PTB'}  # the right signer
+        for files in (['Discord.exe', 'Update.exe'], ['Update.exe', 'app-1.0.9/Discord.exe']):
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as temp, patch.object(ps, 'WINDOWS', True), \
+                    patch.object(ps, 'powershell', return_value=ptb), \
+                    patch.object(ps.subprocess, 'Popen') as popen:
+                for name in files:
+                    (Path(temp) / name).parent.mkdir(exist_ok=True)
+                    (Path(temp) / name).write_bytes(b'synthetic')
+                with self.assertRaisesRegex(RuntimeError, 'imzası'):
+                    ps.launch_discord(Path(temp), 54321)
+                popen.assert_not_called()
 
     def test_mac(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(ps, 'WINDOWS', False), \
