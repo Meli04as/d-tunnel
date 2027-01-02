@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 from tls_trust import trusted_context
 
 TIMEOUT=10
+IDLE_LIMIT=300
 UPSTREAM_PORT=1080
 
 
@@ -37,13 +38,14 @@ async def socks_connect(reader,writer,ip,port):
 
 
 class Resolver:
- def __init__(self,now=time.monotonic):self.now=now;self.cache={};self.limit=asyncio.Semaphore(8)
+ def __init__(self,now=time.monotonic,upstream_port=None):
+  self.now=now;self.cache={};self.limit=asyncio.Semaphore(8);self.upstream_port=upstream_port
  async def query(self,host):
   writer=None
   async with self.limit:
    try:
     async with asyncio.timeout(20):
-     reader,writer=await asyncio.open_connection('127.0.0.1',UPSTREAM_PORT,limit=65536)
+     reader,writer=await asyncio.open_connection('127.0.0.1',self.upstream_port or UPSTREAM_PORT,limit=65536)
      await socks_connect(reader,writer,'1.1.1.1',443)
      await writer.start_tls(trusted_context(),server_hostname='cloudflare-dns.com',ssl_handshake_timeout=10)
      path='/dns-query?'+urlencode({'name':host,'type':'A'})
@@ -98,19 +100,28 @@ class Resolver:
 
 
 class Bridge:
- def __init__(self):self.resolver=Resolver();self.writers=set();self.tasks=set();self.closing=False;self.active=0
+ def __init__(self,upstream_port=None):
+  self.upstream_port=upstream_port;self.resolver=Resolver(upstream_port=upstream_port)
+  self.writers=set();self.tasks=set();self.closing=False;self.active=0
  async def connect(self,host,port):
   ip=await self.resolver.resolve(host)
-  reader,writer=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',UPSTREAM_PORT),TIMEOUT)
+  reader,writer=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',self.upstream_port or UPSTREAM_PORT),TIMEOUT)
   self.writers.add(writer)
   try:await socks_connect(reader,writer,ip,port)
   except BaseException:writer.close();self.writers.discard(writer);raise
   return reader,writer
  async def relay(self,left_r,left_w,right_r,right_w):
+  # One clock for both directions: a long download is silent on the way up, but the connection is in use.
+  now=asyncio.get_running_loop().time;active=now()
   async def pump(reader,writer):
+   nonlocal active
    while True:
-    data=await asyncio.wait_for(reader.read(65536),300)
+    try:data=await asyncio.wait_for(reader.read(65536),active+IDLE_LIMIT-now())
+    except asyncio.TimeoutError:
+     if now()<active+IDLE_LIMIT:continue
+     raise
     if not data:return
+    active=now()
     writer.write(data);await asyncio.wait_for(writer.drain(),TIMEOUT)
   tasks=[asyncio.create_task(pump(left_r,right_w)),asyncio.create_task(pump(right_r,left_w))]
   try:

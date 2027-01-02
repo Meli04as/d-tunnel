@@ -31,6 +31,9 @@ In the source code only; the latest download is 0.5.3.
   and removes only the installers the app downloaded, not other files in that folder.
 - macOS uninstall also moves the kept old versions of the app to the Trash and removes its small leftover files and
   the empty folder.
+- The tunnel recovers by itself: without a connection at start it waits and keeps trying (Discord stays open until the
+  tunnel works), an unreadable Discord state no longer ends it, a long one-way transfer is no longer cut after
+  5 minutes, and Discord may be away for up to 90 seconds while it updates itself right after its launch.
 
 ### Changed
 - macOS: releases are signed with a fixed certificate. Full Disk Access (only used by *Hide from Dock*) can drop once

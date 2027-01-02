@@ -7,6 +7,7 @@
    "Uygulama dışarıdan kapatılınca (izin değişince çıkan \"Çık ve Yeniden Aç\", oturum kapatma, zorla kapatma, çökme) arkada tünel yardımcısı kalmıyor.",
    "Discord tünelle çalışırken boş yere \"Discord tünelsiz açıldı\" sorusu gelmiyor; gerçekten tünelsizse oturumda bir kez soruluyor.",
    "Bilgisayar uykudan uyanınca tünel, tek bir başarısız okuma yüzünden kapanmıyor.",
+   "Açılışta internet yoksa D-Tunnel hata verip kapanmıyor; bekliyor ve internet gelince kendiliğinden açılıyor. Uzun indirmeler ve Discord'un açılıştaki güncellemesi de tüneli artık kesmiyor.",
    "Windows: yeni kurulan Discord'un kendi otomatik açılması da artık tanınıyor; D-Tunnel ile ikisi birden açılmıyor. Kapatınca ya da kaldırınca eski hâline dönüyor.",
    "Windows: Discord yeniden başlatılırken, bir bağlantıdan açılan tarayıcı gibi başka programlar artık kapanmıyor.",
    "Discord başka bir klasöre kuruluysa da bulunuyor; hiç yoksa uygulama bunu açıkça söylüyor.",

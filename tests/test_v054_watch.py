@@ -167,7 +167,7 @@ class UntunnelledQuestionTests(unittest.IsolatedAsyncioTestCase):
                 notes, checks = [], iter([True] + [False, False] + [repaired] * 2 + [True] * 100)
                 ui = Mock()
                 ui.set.side_effect = lambda state, text: notes.append((state, text))
-                m, _ = await self.watch(lambda n: [PLAIN], 400, ui=ui, transport=lambda: next(checks))
+                m, _ = await self.watch(lambda n: [PLAIN], 400, ui=ui, transport=lambda *_: next(checks))
                 last = notes[-1]
                 self.assertEqual(last, ('error', app.UNTUNNELED_STATUS))
                 first = notes.index(last)
@@ -193,7 +193,7 @@ class SleepTests(unittest.IsolatedAsyncioTestCase):
             return m
 
     async def test_one_failed_read_before_and_after_sleep_keeps_the_tunnel(self):
-        night = [0, 2, 4] + list(range(30000, 60000, 7))
+        night = [0, 0, 2, 4] + list(range(30000, 60000, 7))
         m = await self.run_loop([False, True, self.FAIL, self.FAIL] + [True] * 5 + [False] * 10, night)
         self.assertGreater(m['discord_running'].call_count, 9)
 
@@ -202,7 +202,7 @@ class SleepTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_discord_restarting_around_sleep_keeps_the_tunnel(self):
         m = await self.run_loop([False, True, False, False, False] + [True] * 5 + [False] * 20,
-                                [0, 2, 4] + list(range(30000, 60000, 2)))
+                                [0, 0, 2, 4] + list(range(30000, 60000, 2)))
         self.assertGreater(m['discord_running'].call_count, 10)
 
     async def test_failed_reads_between_two_absences_do_not_close_the_tunnel(self):
@@ -221,14 +221,14 @@ class SleepTests(unittest.IsolatedAsyncioTestCase):
             await app.supervise()
         self.assertEqual(steps, ['clean', 'start'])
 
-    async def test_really_unreadable_still_stops_after_several_reads(self):
-        with self.assertRaises(RuntimeError) as caught:
-            await self.run_loop([False, True] + [self.FAIL] * 50, range(0, 10**6, 10))
-        self.assertIn('uzun süre okunamadı', str(caught.exception))
+    async def test_long_unreadable_keeps_the_tunnel(self):
+        # Until 0.5.3 this ended a working tunnel after a minute.
+        m = await self.run_loop([False, True] + [self.FAIL] * 50 + [True] * 5 + [False] * 20, range(0, 10**6, 10))
+        self.assertGreater(m['discord_running'].call_count, 57)
 
     async def test_sleep_right_after_launch_is_not_a_failed_launch(self):
         await self.run_loop([False, False, False] + [True] * 5 + [False] * 10,
-                            [0, 2] + list(range(30000, 60000, 7)))
+                            [0, 0, 2] + list(range(30000, 60000, 7)))
 
     async def test_discord_that_never_opens_still_ends_the_tunnel(self):
         with self.assertRaises(RuntimeError) as caught:
